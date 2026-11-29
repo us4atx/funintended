@@ -19,14 +19,18 @@ const uid = (p = '') => p + crypto.randomBytes(6).toString('hex');
 const now = () => new Date().toISOString();
 const slugify = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
 
-function corsHeaders() {
+// FI_ALLOWED_ORIGIN: one origin, or several separated by commas (e.g. the US4 Site Admin address as well).
+function corsHeaders(origin) {
+  const list = String(process.env.FI_ALLOWED_ORIGIN || '*').split(',').map((s) => s.trim()).filter(Boolean);
+  const allow = list.includes('*') ? '*' : list.includes(origin) ? origin : list[0];
   return {
-    'access-control-allow-origin': process.env.FI_ALLOWED_ORIGIN || '*',
+    'access-control-allow-origin': allow,
+    vary: 'origin',
     'access-control-allow-headers': 'content-type, authorization',
     'access-control-allow-methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
   };
 }
-const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json', ...corsHeaders() } });
+const json = (data, status = 200, origin = '') => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json', ...corsHeaders(origin) } });
 
 export function hashPassword(pw) {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -90,6 +94,7 @@ async function loadClient(id) {
 }
 const saveClient = (doc) => setDoc(`client/${doc.client.id}`, doc);
 
+const actor = (s) => (s?.via === 'us4' ? `${s.name} (US4)` : s?.userId);
 function audit(p, who, action, detail) {
   p.audit = [{ at: now(), who, action, detail }, ...(p.audit || [])].slice(0, 200);
 }
@@ -115,7 +120,8 @@ const need = (ok, msg = 'Not allowed') => { if (!ok) fail(403, msg); };
 
 // ---------- main handler ----------
 export async function handle(req) {
-  if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: corsHeaders() });
+  const origin = req.headers.get('origin') || '';
+  if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: corsHeaders(origin) });
   try {
     const url = new URL(req.url);
     const parts = url.pathname.replace(/^\/(\.netlify\/functions\/api|api)\/?/, '').split('/').filter(Boolean);
@@ -123,10 +129,10 @@ export async function handle(req) {
     const body = ['POST', 'PUT', 'PATCH'].includes(req.method) ? await req.json().catch(() => ({})) : {};
     const ctx = { req, url, parts, session, body, method: req.method };
     const result = await route(ctx);
-    return result instanceof Response ? result : json(result ?? { ok: true });
+    return result instanceof Response ? result : json(result ?? { ok: true }, 200, origin);
   } catch (e) {
     if (!(e instanceof HttpError)) console.error(e);
-    return json({ error: e.message || 'Server error' }, e.status || 500);
+    return json({ error: e.message || 'Server error' }, e.status || 500, origin);
   }
 }
 
@@ -134,12 +140,14 @@ async function route(ctx) {
   const { parts, method, session, body } = ctx;
   const [a, b, c, d] = parts;
 
-  if (a === 'health') return { ok: true, time: now(), netlifyProvisioning: netlifyConfigured() };
+  if (a === 'health') return { ok: true, time: now(), netlifyProvisioning: netlifyConfigured(), us4SignIn: !!us4Base() };
 
   // --- auth ---
   if (a === 'auth' && b === 'login' && method === 'POST') return login(body);
+  if (a === 'auth' && b === 'us4' && method === 'POST') return us4Login(body);
   if (a === 'auth' && b === 'me') {
     need(session, 'Not signed in');
+    if (session.via === 'us4') return { role: 'platform', user: { id: session.userId, name: session.name, email: session.email, via: 'us4' } };
     if (isPlatform(session)) return { role: 'platform', user: strip((await loadPlatform()).admins.find((x) => x.id === session.userId)) };
     const doc = await loadClient(session.clientId);
     return { role: session.role, clientId: session.clientId, user: strip(doc.users.find((x) => x.id === session.userId)) };
@@ -179,11 +187,36 @@ async function login({ email, password, clientId }) {
   return { token: sign({ role: u.role, userId: u.id, clientId }), user: strip(u), role: u.role };
 }
 
+// ---------- US4 Site Admin sign-in ----------
+// US4 super admins manage Fun Intended from US4 Site Admin without a second password. US4 Site Admin sends the
+// person's US4 (Supabase) session token; we ask that Supabase who it belongs to, check profiles.is_super_admin,
+// and hand back an ordinary platform token. Turned on by FI_US4_SUPABASE_URL (e.g. https://db.us4atx.com).
+// FI_US4_SERVICE_KEY is that Supabase's service_role key; when Fun Intended's own data is in the same Supabase it
+// can be left out and SUPABASE_SERVICE_ROLE_KEY is used.
+const us4Base = () => String(process.env.FI_US4_SUPABASE_URL || '').trim().replace(/\/+$/, '');
+async function us4Login({ accessToken }) {
+  const base = us4Base();
+  if (!base) fail(404, 'US4 sign-in is not turned on (set FI_US4_SUPABASE_URL on the backend)');
+  const key = process.env.FI_US4_SERVICE_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || fail(500, 'FI_US4_SERVICE_KEY is not set on the backend');
+  if (!accessToken) fail(400, 'Missing US4 session');
+  const who = await fetch(`${base}/auth/v1/user`, { headers: { apikey: key, authorization: `Bearer ${accessToken}` } }).catch(() => null);
+  if (!who) fail(502, 'Could not reach the US4 database');
+  if (!who.ok) fail(401, 'Your US4 sign-in has expired. Sign in to US4 Site Admin again.');
+  const user = await who.json();
+  const pr = await fetch(`${base}/rest/v1/profiles?id=eq.${encodeURIComponent(user.id)}&select=is_super_admin,full_name,email`,
+    { headers: { apikey: key, authorization: `Bearer ${key}` } }).catch(() => null);
+  if (!pr || !pr.ok) fail(502, 'Could not read your US4 profile');
+  const [prof] = await pr.json();
+  if (!prof?.is_super_admin) fail(403, 'Only US4 super admins can manage Fun Intended');
+  const admin = { id: `us4:${user.id}`, name: prof.full_name || prof.email || user.email, email: prof.email || user.email, via: 'us4' };
+  return { token: sign({ role: 'platform', userId: admin.id, name: admin.name, email: admin.email, via: 'us4' }), user: admin, role: 'platform' };
+}
+
 // ---------- /api/platform/... ----------
 async function platformRoutes({ parts, method, body, session }) {
   const [, section, id] = parts;
   const p = await loadPlatform();
-  const save = async (what) => { audit(p, session.userId, what, section); await setDoc('platform', p); };
+  const save = async (what) => { audit(p, actor(session), what, section); await setDoc('platform', p); };
 
   if (section === 'overview') {
     const clients = [];
@@ -253,7 +286,7 @@ async function clientRoutes({ parts, method, body, session }) {
     if (body.seedDemo) demoData(doc, hashPassword(password));
     await saveClient(doc);
     p.clients.push(indexEntry(doc.client));
-    audit(p, session.userId, 'provision client', cid);
+    audit(p, actor(session), 'provision client', cid);
     await setDoc('platform', p);
     let netlify = null;
     if (body.createNetlifySites) netlify = await provisionNetlifySites(doc.client).catch((e) => ({ error: e.message }));
@@ -275,14 +308,14 @@ async function clientRoutes({ parts, method, body, session }) {
       for (const k of allowed) if (k in body) doc.client[k] = typeof body[k] === 'object' && !Array.isArray(body[k]) ? { ...doc.client[k], ...body[k] } : body[k];
       await saveClient(doc);
       Object.assign(p.clients.find((x) => x.id === id), indexEntry(doc.client));
-      audit(p, session.userId, 'update client', id);
+      audit(p, actor(session), 'update client', id);
       await setDoc('platform', p);
       return doc.client;
     }
     if (method === 'DELETE') {
       await deleteDoc(`client/${id}`);
       p.clients = p.clients.filter((x) => x.id !== id);
-      audit(p, session.userId, 'delete client', id);
+      audit(p, actor(session), 'delete client', id);
       await setDoc('platform', p);
       return { ok: true };
     }

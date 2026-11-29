@@ -94,6 +94,11 @@ The `demo` (Acme Corp, full sample data) and `beta1` (empty, admin `admin@beta1.
 created automatically the first time the backend starts. **Change the beta admin password** from the Admin panel
 before you hand it to a tester.
 
+### Optional: sign in from US4 Site Admin
+
+Set `FI_US4_SUPABASE_URL` (and `FI_US4_SERVICE_KEY` if that Supabase is not the one in `SUPABASE_URL`) so US4 super
+admins can manage clients from US4 Site Admin with their US4 sign-in. Details in `vps/README.md`.
+
 ### Optional: one-click client sites
 
 Set these on the backend site and the "Create on Netlify" button / checkbox will create both client sites for you:
