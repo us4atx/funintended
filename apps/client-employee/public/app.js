@@ -10,6 +10,7 @@ let site = null; // public site info (branding, features, pages)
 let D = null; // bootstrap data for the signed-in employee
 let H = null; // hub data (newsletter, pulse, surveys, announcements, notices)
 let GROUPS = [], BADGES = [], BOARDS = [];
+let FG = null; // Fun & Games summary (/fg/home) when that module is installed
 const FEED = { posts: [], more: true, loading: false, loaded: false };
 
 // ---------- boot ----------
@@ -44,8 +45,8 @@ function showLogin(msg = '') {
 }
 const soft = (p, fallback) => p.catch(() => fallback);
 async function reload() {
-  const [d, h, g, b, bo] = await Promise.all([capi('/bootstrap'), soft(capi('/hub'), null), soft(capi('/groups'), []), soft(capi('/badges'), []), soft(capi('/boards'), [])]);
-  D = d; H = h; GROUPS = g; BADGES = b; BOARDS = bo;
+  const [d, h, g, b, bo, fg] = await Promise.all([capi('/bootstrap'), soft(capi('/hub'), null), soft(capi('/groups'), []), soft(capi('/badges'), []), soft(capi('/boards'), []), soft(capi('/fg/home'), null)]);
+  D = d; H = h; GROUPS = g; BADGES = b; BOARDS = bo; FG = fg;
   site.pages = D.pages; site.features = D.client.features;
 }
 const F = (k) => site.features?.[k] !== false;
@@ -217,6 +218,11 @@ function moduleBox(id) {
     const open = D.assignments.filter((a) => a.userId === me().id && a.status !== 'completed').sort((a, b) => (a.due || '').localeCompare(b.due || ''));
     lines = open.length ? `<div class="muted" style="font-size:13px">You have ${open.length} training${open.length > 1 ? 's' : ''} assigned to you</div>` + open.slice(0, 3).map((a) => `<div class="line"><span>${esc(course(a.courseId).emoji || '📘')}</span><span class="grow ellipsis">${esc(course(a.courseId).name)}</span>${statusPill(a)}</div>`).join('') : '<p class="muted">You’re all caught up on training. 🎉</p>';
     go = open.length ? 'Continue training' : 'Browse trainings';
+  }
+  if (id === 'games' && FG) {
+    const f = FG.featured;
+    lines = f ? `<div class="line" style="font-size:17px"><span style="font-size:28px">${esc(f.emoji || '🎮')}</span><span class="grow">Play <b>${esc(f.title)}</b> today!<br><small class="muted">${esc(f.typeName || '')}${f.endAt ? ` · ends ${fmtDate(f.endAt, { weekday: 'short', month: 'short', day: 'numeric' })}` : ''}</small></span></div>` : '<p class="muted">You’re all caught up. New games are on the way!</p>';
+    return `<a class="fi-mod" style="--mc:${st.color}" href="${f ? `#/games/play/${encodeURIComponent(f.id)}` : '#/games'}">${headHtml}<div>${lines}</div><span class="go">${f ? 'Play now' : 'Open Fun &amp; Games'} ${icon('chevron')}</span></a>`;
   }
   if (id === 'games') {
     const list = D.catalogs.games;
