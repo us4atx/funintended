@@ -88,7 +88,13 @@ export function newClientDoc({ id, name, plan = 'standard', features, branding =
       pageOverrides: {},
       hidden: { games: [], courses: [], rewards: [] },
       recognition: { values: DEFAULT_VALUES, monthlyAllowance: 500, maxPerRecognition: 250 },
+      // Company points bank: bought each month on the card on file, spent by managers/admin and completion rewards.
+      bank: { balance: 0, monthlyPoints: 10000, lastMonthly: '', lowThreshold: 2000 },
+      rewards: { training: 20, game: 20, gameMinScore: 100, mentorship: 10, announce: true },
+      adminLimit: 1,
+      marketplaceUrl: '',
     },
+    // doc.ledger is created by points.mjs ensurePoints() the first time the client loads, with opening balances.
     users: [], posts: [], orders: [], assignments: [], mentorships: [], sessions: [], results: [], events: [],
     games: [], courses: [], rewards: [], // client-specific additions to the platform catalogs
   };
@@ -114,9 +120,11 @@ export function demoData(doc, passwordHash) {
   const birthdays = { 'u-mary': day(6), 'u-luke': day(20) };
   const hires = { 'u-john': day(-365 * 3 + 12), 'u-emma': day(-365 * 2 + 30) };
   for (const [id, name, email, role, title, department, points] of people) {
-    doc.users.push({ id, name, email, role, title, department, points, passwordHash, active: true,
+    doc.users.push({ id, name, email, role, title, department, points, allowance: role === 'manager' ? 1500 : 0, passwordHash, active: true,
+      address: id === 'u-sarah' ? { line1: '120 Congress Ave', line2: 'Apt 4', city: 'Austin', state: 'TX', zip: '78701', country: 'US' } : {},
       birthday: birthdays[id] || '', hireDate: hires[id] || day(-400), createdAt: new Date().toISOString() });
   }
+  doc.client.bank = { ...doc.client.bank, balance: 6500, monthlyPoints: 10000 };
   const t = (h) => new Date(Date.now() - h * 36e5).toISOString();
   doc.posts.push(
     { id: 'p1', type: 'post', authorId: 'u-luke', text: 'Guess the office costume party! 🍌🌽🍕', gif: 'party', likes: ['u-emma', 'u-david'], comments: [], createdAt: t(2) },
