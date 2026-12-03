@@ -28,7 +28,14 @@ export const DEFAULT_REWARDS = { training: 20, game: 20, gameMinScore: 100, ment
 export function ensurePoints(doc) {
   let changed = false;
   const cl = doc.client;
-  if (!cl.bank) { cl.bank = { balance: 0, monthlyPoints: 0, lastMonthly: monthKey(), lowThreshold: LOW_BANK }; changed = true; }
+  if (!cl.bank) {
+    // Existing clients start with an empty bank and no automatic purchase until the admin sets one up.
+    // The demo client starts stocked so it can be shown off straight away.
+    const demo = cl.plan === 'demo';
+    cl.bank = { balance: demo ? 10000 : 0, monthlyPoints: demo ? 10000 : 0, lastMonthly: monthKey(), lowThreshold: LOW_BANK };
+    if (demo) for (const u of doc.users) if (u.role === 'manager' && !u.allowance) u.allowance = 1000;
+    changed = true;
+  }
   if (!cl.rewards) { cl.rewards = { ...DEFAULT_REWARDS }; changed = true; }
   if (cl.adminLimit == null) { cl.adminLimit = 1; changed = true; }
   if (cl.marketplaceUrl == null) { cl.marketplaceUrl = ''; changed = true; }
@@ -37,10 +44,10 @@ export function ensurePoints(doc) {
     const at = cl.createdAt || now();
     for (const u of doc.users) {
       if (u.allowance == null) u.allowance = 0;
-      if (u.points) doc.ledger.push({ id: uid('t-'), at, account: 'personal', userId: u.id, userName: u.name, amount: u.points, kind: 'opening', note: 'Balance before transaction history started' });
-      if (u.allowance) doc.ledger.push({ id: uid('t-'), at, account: 'allowance', userId: u.id, userName: u.name, amount: u.allowance, kind: 'opening', note: 'Points to give before transaction history started' });
+      if (u.points) doc.ledger.push({ id: uid('t-'), at, account: 'personal', userId: u.id, userName: u.name, amount: u.points, kind: 'opening', note: 'Balance before transaction history started', balanceAfter: u.points });
+      if (u.allowance) doc.ledger.push({ id: uid('t-'), at, account: 'allowance', userId: u.id, userName: u.name, amount: u.allowance, kind: 'opening', note: 'Points to give before transaction history started', balanceAfter: u.allowance });
     }
-    if (cl.bank.balance) doc.ledger.push({ id: uid('t-'), at, account: 'bank', amount: cl.bank.balance, kind: 'opening', note: 'Company bank before transaction history started' });
+    if (cl.bank.balance) doc.ledger.push({ id: uid('t-'), at, account: 'bank', amount: cl.bank.balance, kind: 'opening', note: 'Company bank before transaction history started', balanceAfter: cl.bank.balance });
     changed = true;
   }
   for (const u of doc.users) if (u.allowance == null) { u.allowance = 0; changed = true; }
