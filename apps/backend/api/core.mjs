@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import { getDoc, setDoc, deleteDoc } from './store.mjs';
 import { platformSeed, newClientDoc, demoData, MODULES, SUB_FEATURES } from './seed.mjs';
 import { provisionNetlifySites, netlifyConfigured } from './netlify.mjs';
+import { hubRoutes, mediaGet, seedHubDemo } from './hub.mjs';
 
 const SECRET = () => process.env.FI_SECRET || 'dev-secret-change-me';
 const CLIENT_COLLECTIONS = ['users', 'posts', 'orders', 'assignments', 'mentorships', 'sessions', 'results', 'events', 'games', 'courses', 'rewards'];
@@ -73,6 +74,7 @@ async function loadPlatform() {
     const demoPw = hashPassword('demo1234');
     const demo = demoData(newClientDoc({ id: 'demo', name: 'Acme Corp', plan: 'demo',
       sites: { adminUrl: 'https://fidemoadmin.netlify.app', employeeUrl: 'https://fidemoemployee.netlify.app' } }), demoPw);
+    seedHubDemo(demo);
     demo.users.push({ id: 'u-admin', name: 'Acme Admin', email: 'admin@acme.demo', role: 'client_admin', title: 'HR Director', department: 'People', points: 0, passwordHash: demoPw, active: true, createdAt: now() });
     const beta = newClientDoc({ id: 'beta1', name: 'Beta Client 1', plan: 'beta',
       sites: { adminUrl: 'https://fibetaadmin1.netlify.app', employeeUrl: 'https://fiemployeebeta1.netlify.app' } });
@@ -140,6 +142,7 @@ async function route(ctx) {
   const { parts, method, session, body } = ctx;
   const [a, b, c, d] = parts;
 
+  if (a === 'media' && b && c && method === 'GET') return mediaGet(b, c); // public: images in posts
   if (a === 'health') return { ok: true, time: now(), netlifyProvisioning: netlifyConfigured(), us4SignIn: !!us4Base() };
 
   // --- auth ---
@@ -360,12 +363,15 @@ async function userRoutes(doc, method, id, body, canManage) {
 }
 
 // ---------- /api/c/:clientId/... ----------
-async function clientDataRoutes({ method, body, session }, cid, col, id) {
+async function clientDataRoutes(ctx, cid, col, id) {
+  const { method, body, session } = ctx;
   const p = await loadPlatform();
   const doc = await loadClient(cid);
   const me = doc.users.find((x) => x.id === session.userId);
   const admin = isClientAdmin(session, cid);
   const manager = isManager(session, cid);
+  const hubResult = await hubRoutes(ctx, doc, cid, col, id, ctx.parts[4]); // employee hub + Fun Rewards feed (hub.mjs)
+  if (hubResult !== undefined) return hubResult;
 
   // Everything the employee site needs in one call.
   if (col === 'bootstrap') {
