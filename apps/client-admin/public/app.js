@@ -4,6 +4,7 @@ import {
   CFG, api, capi, getSession, setSession, esc, fmt, fmtDate, timeAgo, avatar, tile, donut, icon, logoMark, shell, hero,
   toast, modal, field, input, textarea, select, toggle, empty, renderLogin, currentRoute, onRoute, formValues,
 } from './shared/fi.js';
+import { gamesAdmin } from './games.js';
 
 const root = document.getElementById('root');
 let site = null, D = null, catalog = null;
@@ -152,11 +153,9 @@ function catalogManager(kind) {
 }
 
 // ---------- Games ----------
-function games(tab = 'results') {
-  const tabs = `<div class="tabs"><button class="${tab === 'results' ? 'on' : ''}" onclick="location.hash='#/games/results'">Results</button><button class="${tab === 'catalog' ? 'on' : ''}" onclick="location.hash='#/games/catalog'">Game Library</button></div>`;
-  const body = tab === 'catalog' ? catalogManager('games') : `<div class="card inner table-wrap"><table class="table"><thead><tr><th>Employee</th><th>Game</th><th>Score</th><th>Points</th><th>When</th></tr></thead><tbody>
-    ${D.results.slice().sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((r) => `<tr><td><div class="row">${avatar(user(r.userId), 'sm')}${esc(user(r.userId).name)}</div></td><td>${esc(game(r.gameId).name)}</td><td>${fmt(r.score)}</td><td>+${r.points}</td><td>${timeAgo(r.createdAt)}</td></tr>`).join('') || `<tr><td colspan="5">${empty('🎮', 'No games played yet')}</td></tr>`}</tbody></table></div>`;
-  return `${hero({ title: 'Fun & Games', subtitle: 'See who’s playing and choose which games are available.' })}${tabs}<section class="card panel">${body}</section>`;
+// Fun & Games lives in games.js (create/schedule/customize games, review, reports, points settings).
+function games(tab) {
+  return gamesAdmin(tab, currentRoute().parts[2], { isAdmin: isAdmin() });
 }
 
 // ---------- Training ----------

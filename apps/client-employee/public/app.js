@@ -3,6 +3,7 @@ import {
   CFG, api, capi, getSession, setSession, esc, fmt, fmtDate, timeAgo, firstName, fill, avatar, tile, donut, icon,
   brandBlock, shell, hero, toast, modal, field, input, textarea, select, empty, renderLogin, currentRoute, onRoute,
 } from './shared/fi.js';
+import { gamesPage as fgPage } from './games.js';
 
 const root = document.getElementById('root');
 let site = null; // public site info (branding, features, pages)
@@ -220,32 +221,11 @@ const myOrders = () => D.orders.filter((o) => o.userId === me().id).sort((a, b) 
 const orderRow = (o) => { const r = D.catalogs.rewards.find((x) => x.id === o.rewardId); return `<div class="item">${tile(r || { emoji: '🎁' }, 'sq')}<div class="grow"><b>${esc(o.name)}</b><div class="muted" style="font-size:13px">${esc(o.status)}</div></div><span class="muted" style="font-size:13px">${fmtDate(o.createdAt)}</span></div>`; };
 
 // ---------- FUN & GAMES ----------
+// Fun & Games lives in games.js (game library, all 17 games, progress, leaderboards).
 function gamesPage(sub, id) {
-  const pg = site.pages.games;
-  const head = hero({ title: esc(pg.title), subtitle: esc(pg.subtitle), action: `<button class="btn primary big" data-act="play" data-id="${D.catalogs.games[0]?.id || ''}">${icon('plus')} ${esc(pg.cta)} ${icon('chevron')}</button>` });
-  const myBest = gameScore(me().id);
-  const myGamePts = D.results.filter((r) => r.userId === me().id).reduce((s, r) => s + r.points, 0);
-  const recent = D.results.slice().sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 4);
-  const side = `<div class="fi-stack">
-    <div class="card"><h3>My Progress</h3><div class="row mt">${avatar(me(), 'lg').replace('avatar lg', 'avatar')}<div><span style="font-family:var(--font-display);font-size:30px;font-weight:700">${fmt(myBest)}</span> <span class="muted">best score</span><div class="muted">${fmt(myGamePts)} points earned</div></div></div><a class="btn block mt" href="#/games/progress">View Details ${icon('chevron')}</a></div>
-    <div class="card"><h3>Challenges Leaderboard</h3><div class="mt">${leaderboardList(5, 'games')}</div><a class="btn block mt" href="#/games/leaderboard">View Full Leaderboard</a></div>
-  </div>`;
-  let main = '';
-  if (!sub) {
-    main = `<section class="card panel"><div class="card-head"><h2>Game Library</h2><span class="pill blue">${D.catalogs.games.length} games</span></div>
-      <div class="fi-cols-2">${D.catalogs.games.map((g) => `<div class="card inner">${tile(g)}<h3 class="mt">${esc(g.name)}</h3><p class="muted" style="font-size:14px;min-height:40px">${esc(g.description || '')}</p><div class="spread mt"><span class="muted" style="font-size:13px">Up to ${g.points || 100} pts</span><button class="btn primary sm" data-act="play" data-id="${g.id}">Join Now ${icon('chevron')}</button></div></div>`).join('')}</div></section>
-      <section class="card panel"><h2 class="mb">Recent Results</h2><div class="card inner"><div class="list">${recent.map((r) => `<div class="item">${tile(game(r.gameId), 'sq')}<div class="grow"><b>${esc(game(r.gameId).name)}</b> <span class="muted" style="font-size:13px">${esc(r.label || '')}</span><div>${esc(user(r.userId).name)} earned +${fmt(r.points)} points</div></div><span class="pill yellow">${fmt(r.score)} score</span></div>`).join('') || empty('🎲', 'No games played yet')}</div></div></section>`;
-  } else if (sub === 'progress') {
-    const mine = D.results.filter((r) => r.userId === me().id).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-    main = `<section class="card panel"><h2 class="mb">My Progress</h2><div class="fi-cols-3 mb"><div class="card inner stat"><div class="k">Games played</div><div class="v">${mine.length}</div></div><div class="card inner stat"><div class="k">Best score</div><div class="v">${fmt(myBest)}</div></div><div class="card inner stat"><div class="k">Points earned</div><div class="v">${fmt(myGamePts)}</div></div></div>
-      <div class="card inner"><div class="list">${mine.map((r) => `<div class="item">${tile(game(r.gameId), 'sq')}<span class="grow"><b>${esc(game(r.gameId).name)}</b><div class="muted" style="font-size:13px">${timeAgo(r.createdAt)}</div></span><span>${fmt(r.score)}</span><span class="pill green">+${r.points}</span></div>`).join('') || empty('🎮', 'Play a game to see your progress')}</div></div></section>`;
-  } else if (sub === 'leaderboard') {
-    main = `<section class="card panel"><h2 class="mb">Challenges Leaderboard</h2><div class="card inner">${leaderboardList(50, 'games')}</div></section>`;
-  }
-  return `${head}<div class="fi-grid"><div class="fi-stack">${main}</div>${side}</div>`;
+  return fgPage(sub, id, { me: me(), pages: site.pages, reload });
 }
 
-// ---------- THE FUN TRAIN ----------
 function statusPill(a) {
   const today = new Date().toISOString().slice(0, 10);
   if (a.status === 'completed') return '<span class="pill green">Completed</span>';
