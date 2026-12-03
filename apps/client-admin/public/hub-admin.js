@@ -3,7 +3,8 @@
 // leaderboards (incl. custom metrics) and automatic birthday/anniversary posts.
 // Wired into app.js with one nav entry and one view: views.engage = hubAdminView.
 import { capi, esc, fmt, fmtDate, timeAgo, avatar, icon, hero, toast, modal, field, input, textarea, select, toggle, empty } from './shared/fi.js';
-import { miniMarkdown, badgeMedal } from './shared/feed.js';
+import { miniMarkdown, badgeMedal, postCard } from './shared/feed.js';
+import { CFG } from './shared/fi.js';
 
 let ctx = null; // { getD, isAdmin, root }
 const TABS = [
@@ -17,6 +18,49 @@ const people = () => D().users.filter((u) => u.active !== false && u.role !== 'c
 export function mountHubAdmin(c) {
   ctx = c;
   ctx.root.addEventListener('click', onClick);
+  ctx.root.addEventListener('click', onFeedClick);
+  ctx.root.addEventListener('submit', onFeedSubmit);
+}
+
+// ---------- the Recognition page uses the same feed cards as the employee site ----------
+let FEED_META = null; // { groups, badges }
+async function feedMeta() {
+  if (!FEED_META) { const [groups, badges] = await Promise.all([capi('/groups').catch(() => []), capi('/badges').catch(() => [])]); FEED_META = { groups, badges }; }
+  return FEED_META;
+}
+const feedCtx = () => ({
+  me: D().me, user: (id) => D().users.find((u) => u.id === id) || null, groups: FEED_META?.groups || [], badges: FEED_META?.badges || [],
+  apiBase: CFG.apiBase, clientId: CFG.clientId, companyName: D().client.branding?.companyName || D().client.name, logoUrl: D().client.branding?.logoUrl,
+  canDelete: () => true, canBoost: (p) => (p.toUserIds.length + p.groupIds.length) > 0 && !!p.authorId,
+});
+// Render the admin feed. First call shows cards straight away, then redraws once groups/badges load.
+export function adminFeed(posts) {
+  if (!FEED_META) feedMeta().then(() => { const el = document.getElementById('admin-feed'); if (el) el.innerHTML = posts.map((p) => postCard(p, feedCtx())).join(''); });
+  return `<div class="fi-stack" id="admin-feed">${posts.map((p) => postCard(p, feedCtx())).join('')}</div>`;
+}
+function swapCard(p) {
+  const i = D().posts.findIndex((x) => x.id === p.id); if (i >= 0) D().posts[i] = p;
+  const el = document.querySelector(`#admin-feed [data-post="${CSS.escape(p.id)}"]`); if (el) el.outerHTML = postCard(p, feedCtx());
+}
+async function onFeedClick(e) {
+  const el = e.target.closest('#admin-feed [data-act]'); if (!el) return;
+  const act = el.dataset.act; const postId = el.closest('[data-post]')?.dataset.post;
+  if (act === 'comment-delete') e.preventDefault();
+  try {
+    if (act === 'react') return swapCard(await capi(`/feed/${postId}/react`, { method: 'POST', body: { reaction: el.dataset.reaction } }));
+    if (act === 'comment-focus') return el.closest('[data-post]').querySelector('.fi-comment-form input')?.focus();
+    if (act === 'comment-delete') return swapCard(await capi(`/feed/${postId}/uncomment`, { method: 'POST', body: { commentId: el.dataset.comment } }));
+    if (act === 'post-delete') return modal({ title: 'Delete this post?', submitLabel: 'Delete', body: '<p>The post disappears from everyone’s feed. Any points it gave stay with the people who received them (points are never taken back).</p>',
+      onSubmit: async () => { await capi(`/feed/${postId}`, { method: 'DELETE' }); toast('Post deleted'); await ctx.refresh(); } });
+    if (act === 'post-boost') return modal({ title: 'Add points to this post', submitLabel: 'Add points', body: field('Points for each person tagged', input('points', 25, 'type="number" min="1" step="1" required'), 'Points can never be taken back once given.'),
+      onSubmit: async (v) => { await capi(`/feed/${postId}/points`, { method: 'POST', body: { points: v.points } }); toast('Points added 🎉'); await ctx.refresh(); } });
+  } catch (err) { toast(err.message, true); }
+}
+async function onFeedSubmit(e) {
+  const f = e.target.closest('#admin-feed [data-act-form="comment"]'); if (!f) return;
+  e.preventDefault();
+  const text = f.text.value.trim(); if (!text) return;
+  try { swapCard(await capi(`/feed/${f.closest('[data-post]').dataset.post}/comment`, { method: 'POST', body: { text } })); } catch (err) { toast(err.message, true); }
 }
 export const hubAdminNav = (isAdmin) => ({ href: '#/engage', label: 'Engagement', icon: 'heart', id: 'engage' });
 

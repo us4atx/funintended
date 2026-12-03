@@ -5,10 +5,10 @@ import {
   toast, modal, field, input, textarea, select, toggle, empty, renderLogin, currentRoute, onRoute, formValues,
 } from './shared/fi.js';
 import { ssoLink } from './shared/fi.js';
-import { mountHubAdmin, hubAdminView } from './hub-admin.js';
+import { mountHubAdmin, hubAdminView, adminFeed } from './hub-admin.js';
 
 const root = document.getElementById('root');
-mountHubAdmin({ root, getD: () => D, isAdmin: () => D?.me?.role === 'client_admin' });
+mountHubAdmin({ root, getD: () => D, isAdmin: () => D?.me?.role === 'client_admin', refresh: () => refresh() });
 let site = null, D = null, catalog = null;
 
 // Styles only the Management site uses.
@@ -321,34 +321,10 @@ function downloadLedgerCsv(userId) {
 }
 
 // ---------- Recognition feed (looks the same as the employee feed) ----------
-function feedCard(p) {
-  const author = user(p.authorId);
-  const liked = (p.likes || []).includes(D.me.id);
-  const likers = (p.likes || []).map((id) => (id === D.me.id ? 'You' : user(id).name.split(' ')[0]));
-  let bodyHtml = '';
-  if (p.type === 'recognition') {
-    const to = user(p.toUserId);
-    bodyHtml = `<div class="spread mt"><div class="congrats">Congratulations <b>${esc(to.name)}</b></div>${p.points ? `<span class="points-badge ${p.points < 200 ? 'green' : ''}">${fmt(p.points)} <small>Points</small></span>` : ''}</div><p class="mt" style="font-size:17px;line-height:1.5">${esc(p.text)}</p>`;
-  } else if (p.type === 'achievement') {
-    bodyHtml = `<div class="spread mt"><p style="font-size:17px"><b>${esc(author.name)}</b> ${esc(p.text)}</p>${p.points ? `<span class="points-badge green">${fmt(p.points)} <small>Points</small></span>` : ''}</div>`;
-  } else {
-    bodyHtml = `<p class="mt" style="font-size:17px">${esc(p.text)}</p>${p.mediaUrl || p.imageUrl ? `<img class="gif-img" src="${esc(p.mediaUrl || p.imageUrl)}" alt="">` : p.gif ? '<div class="gif">🍌🌽🍕</div>' : ''}`;
-  }
-  const canBoost = p.type === 'recognition' || p.type === 'achievement';
-  return `<article class="card inner post" data-post="${p.id}">
-    <div class="head">${avatar(author)}<div class="grow"><b>${esc(author.name)}</b><div class="muted" style="font-size:13px">${p.type === 'recognition' ? `Recognized · <span class="pill">${esc(p.value || 'Great work')}</span> · ` : p.type === 'achievement' ? 'Achievement · ' : ''}${timeAgo(p.createdAt)}</div></div>
-    <div class="post-admin">${canBoost ? `<button class="btn sm" data-act="add-points" data-id="${p.id}" title="Add points to this post">${icon('coins')} Add points</button>` : ''}<button class="btn sm danger" data-act="del-post" data-id="${p.id}" title="Delete this post">${icon('trash')}</button></div></div>
-    ${bodyHtml}
-    ${(p.boosts || []).length ? `<div class="muted mt" style="font-size:13px">➕ ${p.boosts.map((x) => `${esc(user(x.by).name.split(' ')[0])} added ${fmt(x.points)}`).join(', ')}</div>` : ''}
-    <div class="actions"><button data-act="like" data-id="${p.id}" class="${liked ? 'on' : ''}">${icon('thumb')} ${(p.likes || []).length}</button><button data-act="comment" data-id="${p.id}">${icon('chat')} Comment</button></div>
-    ${likers.length ? `<div class="muted mt" style="font-size:13.5px">${esc(likers.slice(0, 2).join(', '))}${likers.length > 2 ? ` and ${likers.length - 2} others` : ''} liked this.</div>` : ''}
-    ${(p.comments || []).map((c) => `<div class="comment">${avatar(user(c.userId), 'sm')}<div class="bubble"><b>${esc(user(c.userId).name)}</b> ${esc(c.text)}</div></div>`).join('')}
-  </article>`;
-}
 function recognition() {
   const posts = D.posts.slice().sort((x, y) => y.createdAt.localeCompare(x.createdAt));
   return `${hero({ title: 'Recognition', subtitle: 'Your company’s Fun Rewards feed, exactly as employees see it. Add points to a post or delete anything that shouldn’t be there.', action: `<button class="btn primary big" data-act="recognize">${icon('plus')} Give Recognition</button>` })}
-  <div class="fi-grid"><div class="fi-stack">${posts.map(feedCard).join('') || `<div class="card">${empty('📣', 'No posts yet')}</div>`}</div>
+  <div class="fi-grid"><div class="fi-stack">${posts.length ? adminFeed(posts) : `<div class="card">${empty('📣', 'No posts yet')}</div>`}</div>
   <div class="fi-stack"><div class="card"><h3>${isAdmin() ? 'Company points left' : 'Your points to give'}</h3><div class="mt" style="font-family:var(--font-display);font-size:30px;font-weight:700">${fmt(canGive())}</div><p class="muted" style="font-size:13px">${isAdmin() ? 'Recognition you give comes from the company bank.' : 'Ask your admin if you need more.'}</p></div>
   <div class="card"><h3>Needs Recognition</h3><div class="mt">${leastRecognized(5, true)}</div></div></div></div>`;
 }
@@ -486,13 +462,6 @@ root.addEventListener('click', async (e) => {
       body: `<p>${esc(name)} adds ${esc(what.toLowerCase())} for your people. We'll contact you with pricing and switch it on once you’re ready.</p>${field('Anything we should know? (optional)', textarea('note', ''))}`,
       onSubmit: async (v) => { await capi('/addons', { method: 'POST', body: { module: el.dataset.module, note: v.note } }); toast('Request sent. We’ll be in touch!'); await refresh(); } }); }
     if (act === 'recognize') return recognizeModal(el.dataset.to);
-    if (act === 'add-points') { const p = D.posts.find((x) => x.id === id); const to = user(p.toUserId || p.authorId); return modal({ title: `Add points for ${esc(to.name)}`, submitLabel: 'Add points',
-      body: `<p>Adds points to this post. ${isAdmin() ? 'They come from the company bank' : 'They come from your points to give'} (<b>${fmt(canGive())}</b> left).</p>${field('Points', input('points', 25, 'type="number" min="1" required'))}`,
-      onSubmit: async (v) => { await capi(`/posts/${id}`, { method: 'POST', body: { action: 'add-points', points: v.points } }); toast('Points added 🎉'); await refresh(); } }); }
-    if (act === 'del-post') return modal({ title: 'Delete this post?', submitLabel: 'Delete', body: '<p>The post disappears from everyone’s feed. Any points it gave stay with the person (points are never taken back).</p>',
-      onSubmit: async () => { await capi(`/posts/${id}`, { method: 'DELETE' }); toast('Deleted'); await refresh(); } });
-    if (act === 'like') { await capi(`/posts/${id}`, { method: 'POST', body: { action: 'like' } }); return refresh(); }
-    if (act === 'comment') return modal({ title: 'Add a comment', submitLabel: 'Comment', body: textarea('text', '', 'required'), onSubmit: async (v) => { await capi(`/posts/${id}`, { method: 'POST', body: { action: 'comment', text: v.text } }); await refresh(); } });
     if (act === 'ledger-csv') return downloadLedgerCsv(el.dataset.user);
     if (act === 'cat-add') {
       const extra = kind === 'rewards' ? field('Cost (points)', input('cost', 1000, 'type="number" required')) : kind === 'courses' ? field('Length (minutes)', input('minutes', 20, 'type="number"')) + field('Content URL', input('contentUrl')) + field('Points for finishing', input('rewardPoints', D.client.rewards?.training ?? 20, 'type="number" min="0"')) : field('Game type', select('type', ['trivia', 'scramble', 'memory']));
