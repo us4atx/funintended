@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import { getDoc, setDoc, deleteDoc } from './store.mjs';
 import { platformSeed, newClientDoc, demoData, MODULES, SUB_FEATURES } from './seed.mjs';
 import { provisionNetlifySites, netlifyConfigured } from './netlify.mjs';
+import { trainRoutes, trainPlatformRoutes, ensureTrainLibrary, courseSummary } from './train.mjs';
 
 const SECRET = () => process.env.FI_SECRET || 'dev-secret-change-me';
 const CLIENT_COLLECTIONS = ['users', 'posts', 'orders', 'assignments', 'mentorships', 'sessions', 'results', 'events', 'games', 'courses', 'rewards'];
@@ -83,6 +84,7 @@ async function loadPlatform() {
     }
     await setDoc('platform', p);
   }
+  if (ensureTrainLibrary(p)) await setDoc('platform', p); // The Fun Train: add new preloaded courses
   return p;
 }
 const indexEntry = (c) => ({ id: c.id, name: c.name, status: c.status, plan: c.plan, createdAt: c.createdAt, sites: c.sites });
@@ -131,7 +133,7 @@ export async function handle(req) {
     const result = await route(ctx);
     return result instanceof Response ? result : json(result ?? { ok: true }, 200, origin);
   } catch (e) {
-    if (!(e instanceof HttpError)) console.error(e);
+    if (!(e instanceof HttpError) && !e.status) console.error(e);
     return json({ error: e.message || 'Server error' }, e.status || 500, origin);
   }
 }
@@ -228,6 +230,7 @@ async function platformRoutes({ parts, method, body, session }) {
     }
     return { clients, catalogs: Object.fromEntries(CATALOGS.map((k) => [k, p.catalogs[k].length])), admins: p.admins.length, audit: p.audit.slice(0, 20), netlifyProvisioning: netlifyConfigured() };
   }
+  if (section === 'train') return trainPlatformRoutes({ method, body, p, getDoc, savePlatform: save }, parts.slice(2)); // The Fun Train library
   if (section === 'features') {
     if (method === 'GET') return { modules: MODULES, subFeatures: SUB_FEATURES };
   }
@@ -360,19 +363,23 @@ async function userRoutes(doc, method, id, body, canManage) {
 }
 
 // ---------- /api/c/:clientId/... ----------
-async function clientDataRoutes({ method, body, session }, cid, col, id) {
+async function clientDataRoutes(ctx, cid, col, id) {
+  const { method, body, session } = ctx;
   const p = await loadPlatform();
   const doc = await loadClient(cid);
   const me = doc.users.find((x) => x.id === session.userId);
   const admin = isClientAdmin(session, cid);
   const manager = isManager(session, cid);
 
+  // The Fun Train (train.mjs)
+  if (col === 'train') return trainRoutes({ method, body, url: ctx.url, session, p, doc, me, admin, manager, save: () => saveClient(doc) }, ctx.parts.slice(3));
+
   // Everything the employee site needs in one call.
   if (col === 'bootstrap') {
     return {
       client: doc.client, pages: pagesFor(p, doc), me: strip(me),
       users: doc.users.filter((u) => u.active !== false).map(strip),
-      catalogs: Object.fromEntries(CATALOGS.map((k) => [k, catalogFor(p, doc, k)])),
+      catalogs: Object.fromEntries(CATALOGS.map((k) => [k, k === 'courses' ? catalogFor(p, doc, k).map(courseSummary) : catalogFor(p, doc, k)])),
       posts: doc.posts.slice().sort((x, y) => y.createdAt.localeCompare(x.createdAt)).slice(0, 50),
       orders: manager ? doc.orders : doc.orders.filter((o) => o.userId === me?.id),
       assignments: manager ? doc.assignments : doc.assignments.filter((x) => x.userId === me?.id),
@@ -382,7 +389,7 @@ async function clientDataRoutes({ method, body, session }, cid, col, id) {
   if (col === 'catalog') {
     // Full catalogs including hidden items, for the client admin's on/off switches.
     need(manager);
-    return Object.fromEntries(CATALOGS.map((k) => [k, [...p.catalogs[k], ...(doc[k] || []).map((x) => ({ ...x, custom: true }))]]));
+    return Object.fromEntries(CATALOGS.map((k) => { const all = [...p.catalogs[k], ...(doc[k] || []).map((x) => ({ ...x, custom: true }))]; return [k, k === 'courses' ? all.map(courseSummary) : all]; }));
   }
   if (col === 'settings' && method === 'PUT') {
     need(admin, 'Only client admins can change settings');
