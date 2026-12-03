@@ -682,7 +682,7 @@ export function seedHubDemo(doc) {
   // Give the demo feed enough posts to scroll.
   const t = (hrs) => new Date(Date.now() - hrs * 36e5).toISOString();
   const extra = [
-    ['u-emma', ['u-sarah'], [], 'Sarah crushed the launch campaign. The landing page is gorgeous! 🚀', 'Innovation', 75, 'b-top', 30],
+    ['u-david', ['u-sarah'], [], 'Sarah crushed the launch campaign. The landing page is gorgeous! 🚀', 'Innovation', 75, 'b-top', 30],
     ['u-alicia', [], ['gr-it'], 'Huge thanks to the IT Team for getting everyone set up on the new laptops in record time. 💻', 'Teamwork', 0, '', 50],
     ['u-jason', [], [], 'Who else is ready for the holiday potluck? I\'m bringing my famous chili 🌶️', '', 0, '', 54],
     ['u-adam', ['u-luke', 'u-john'], [], 'Luke and John stayed late to help a customer whose order went missing. That is what Customer First looks like.', 'Customer First', 50, '', 74],

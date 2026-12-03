@@ -1,0 +1,143 @@
+/* Employee hub, Fun Rewards feed, Trophy Case. Imported by fi.css. */
+
+/* ---------- hub hero ---------- */
+.fi-hub-hero { position: relative; overflow: hidden; border-radius: 24px; padding: 28px 30px; margin-bottom: 22px; color: #fff;
+  background: radial-gradient(circle at 85% 20%, rgba(251,191,36,.55), transparent 40%), radial-gradient(circle at 10% 110%, rgba(249,115,22,.7), transparent 45%), linear-gradient(120deg, var(--navy-800), var(--navy-600)); box-shadow: var(--shadow); }
+.fi-hub-hero h1 { color: #fff; font-size: 42px; }
+.fi-hub-hero p { color: rgba(255,255,255,.88); font-size: 18px; margin: 6px 0 0; }
+.fi-hub-hero .stats { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 18px; }
+.fi-hub-hero .stat-chip { background: rgba(255,255,255,.16); border: 1px solid rgba(255,255,255,.25); backdrop-filter: blur(6px); border-radius: 14px; padding: 10px 16px; min-width: 120px; color: #fff; text-decoration: none; }
+.fi-hub-hero .stat-chip b { display: block; font-family: var(--font-display); font-size: 28px; line-height: 1; }
+.fi-hub-hero .stat-chip span { font-size: 13px; opacity: .85; }
+.fi-hub-hero .burst { position: absolute; right: 26px; top: 14px; font-size: 64px; transform: rotate(12deg); filter: drop-shadow(0 6px 10px rgba(0,0,0,.2)); animation: fi-bob 3.5s ease-in-out infinite; pointer-events: none; }
+@keyframes fi-bob { 50% { transform: rotate(4deg) translateY(-6px); } }
+@media (prefers-reduced-motion: reduce) { .fi-hub-hero .burst { animation: none; } }
+
+/* ---------- "for you" to-do list ---------- */
+.fi-todo { display: flex; flex-direction: column; gap: 10px; }
+.fi-todo .todo { display: flex; align-items: center; gap: 14px; padding: 12px 14px; border-radius: 14px; background: var(--card-solid); border: 1px solid var(--line); }
+.fi-todo .todo .e { font-size: 26px; width: 40px; text-align: center; }
+.fi-todo .todo.hot { border-color: color-mix(in srgb, var(--orange) 45%, white); background: color-mix(in srgb, var(--orange) 7%, white); }
+.fi-todo .todo .x { background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 18px; padding: 4px; }
+
+/* ---------- module boxes ---------- */
+.fi-modules { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 16px; }
+.fi-mod { position: relative; display: flex; flex-direction: column; gap: 10px; padding: 18px; border-radius: 20px; background: var(--card-solid); box-shadow: var(--shadow); color: inherit; text-decoration: none; border-top: 6px solid var(--mc, var(--orange)); transition: transform .15s ease, box-shadow .15s ease; min-height: 200px; }
+a.fi-mod:hover { transform: translateY(-2px); box-shadow: 0 12px 30px rgba(43,65,146,.18); }
+.fi-mod .top { display: flex; align-items: center; gap: 12px; }
+.fi-mod .ico { width: 48px; height: 48px; border-radius: 14px; display: grid; place-items: center; font-size: 26px; background: color-mix(in srgb, var(--mc) 16%, white); }
+.fi-mod h3 { font-size: 22px; }
+.fi-mod .tag { font-size: 13px; color: var(--muted); }
+.fi-mod .line { display: flex; gap: 10px; align-items: center; font-size: 14.5px; padding: 6px 0; border-top: 1px dashed var(--line); }
+.fi-mod .line:first-of-type { border-top: 0; }
+.fi-mod .quote { font-style: italic; color: var(--ink-2); }
+.fi-mod .go { margin-top: auto; font-weight: 700; color: var(--mc); display: inline-flex; align-items: center; gap: 4px; }
+.fi-mod .go svg { width: 16px; height: 16px; }
+.fi-mod.locked { filter: grayscale(1); opacity: .6; cursor: not-allowed; box-shadow: none; border-top-color: #c5c9de; background: #f3f4fa; }
+.fi-mod.locked .lock { position: absolute; top: 14px; right: 14px; font-size: 13px; font-weight: 700; background: #e2e5f4; color: var(--ink-2); padding: 4px 10px; border-radius: 999px; }
+
+/* ---------- newsletter ---------- */
+.fi-newsletter-card { display: flex; gap: 14px; align-items: center; text-decoration: none; color: inherit; }
+.fi-newsletter-card .cover { width: 64px; height: 80px; border-radius: 10px; display: grid; place-items: center; font-size: 30px; background: linear-gradient(160deg, #fff7ed, #ffd9b8); box-shadow: inset 0 0 0 1px #f5c79c; flex: none; }
+.fi-article { font-size: 17px; line-height: 1.65; color: var(--ink); max-width: 720px; }
+.fi-article h2 { font-size: 32px; margin: 18px 0 8px; }
+.fi-article h3 { font-size: 23px; margin: 22px 0 6px; color: var(--navy-600); }
+.fi-article h4 { font-size: 19px; margin: 16px 0 4px; }
+.fi-article p { margin: 8px 0; }
+.fi-article ul { margin: 8px 0; padding-left: 22px; }
+
+/* ---------- pulse survey ---------- */
+.fi-scale { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.fi-scale label { cursor: pointer; }
+.fi-scale input { position: absolute; opacity: 0; pointer-events: none; }
+.fi-scale span { display: grid; place-items: center; width: 54px; height: 54px; border-radius: 14px; font-size: 26px; background: #f3f4fb; border: 2px solid transparent; transition: transform .1s; }
+.fi-scale input:checked + span { border-color: var(--orange); background: #fff3e8; transform: scale(1.08); }
+.fi-scale input:focus-visible + span { outline: 3px solid var(--navy-600); outline-offset: 2px; }
+.fi-scale small { display: block; text-align: center; font-size: 11px; color: var(--muted); margin-top: 2px; }
+.fi-health { display: flex; align-items: center; gap: 14px; }
+.fi-health .ring { --p: 0; width: 76px; height: 76px; border-radius: 50%; display: grid; place-items: center; background: conic-gradient(var(--green) calc(var(--p) * 1%), #e2e5f4 0); flex: none; }
+.fi-health .ring span { width: 58px; height: 58px; border-radius: 50%; background: #fff; display: grid; place-items: center; font-family: var(--font-display); font-weight: 700; font-size: 19px; }
+
+/* ---------- feed ---------- */
+.fi-post-text { margin: 10px 0 0; font-size: 17px; line-height: 1.5; white-space: normal; overflow-wrap: anywhere; }
+.fi-post .tag { color: var(--navy-600); }
+.fi-post-media { display: block; max-width: 100%; max-height: 460px; border-radius: 14px; margin-top: 12px; object-fit: contain; background: #f3f4fb; }
+.fi-post-banner { margin-top: 10px; padding: 12px 14px; border-radius: 14px; font-family: var(--font-display); font-size: 22px; font-weight: 600; background: linear-gradient(120deg, #fff1e6, #fde7f3); }
+.fi-post-banner.anniversary { background: linear-gradient(120deg, #e8edff, #e6fff1); }
+.fi-post-banner.achievement, .fi-post-banner.game, .fi-post-banner.training, .fi-post-banner.mentorship { background: linear-gradient(120deg, #eefbf3, #eef3ff); }
+.fi-post-awards { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin-top: 12px; }
+.fi-react-sum { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: 13.5px; color: var(--muted); }
+.fi-react-sum .emojis span { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 2px #fff, 0 1px 3px rgba(0,0,0,.15); margin-right: -6px; font-size: 13px; }
+.fi-post-actions { border-top: 1px solid var(--line); padding-top: 8px; }
+.fi-react-wrap { position: relative; display: inline-flex; }
+.fi-react-wrap .re { font-size: 18px; }
+.fi-react-pick { position: absolute; bottom: calc(100% + 6px); left: -6px; display: none; gap: 2px; padding: 6px 8px; border-radius: 999px; background: #fff; box-shadow: 0 8px 24px rgba(27,37,89,.22); z-index: 5; white-space: nowrap; }
+.fi-react-wrap:hover .fi-react-pick, .fi-react-wrap:focus-within .fi-react-pick, .fi-react-pick.open { display: inline-flex; }
+.fi-react-pick button { font-size: 26px !important; padding: 2px 4px !important; transition: transform .12s; }
+.fi-react-pick button:hover, .fi-react-pick button:focus-visible { transform: scale(1.3) translateY(-3px); }
+.fi-comment-form { display: flex; gap: 8px; align-items: center; margin-top: 10px; }
+.fi-comment-form .input { border-radius: 999px; padding: 8px 14px; background: #f6f7fd; }
+.fi-iconbtn.sm { width: 32px; height: 32px; color: var(--muted); }
+.fi-iconbtn.sm svg { width: 16px; height: 16px; }
+.fi-feed-end { text-align: center; color: var(--muted); padding: 18px; }
+.fi-spinner { width: 28px; height: 28px; border-radius: 50%; border: 3px solid #dfe3f6; border-top-color: var(--orange); animation: fi-spin .8s linear infinite; margin: 16px auto; }
+@keyframes fi-spin { to { transform: rotate(360deg); } }
+
+/* ---------- composer ---------- */
+.fi-composer { position: relative; z-index: 8; }
+.fi-composer textarea { font-size: 17px; min-height: 64px; resize: vertical; }
+.fi-composer .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.fi-chip-tag { display: inline-flex; align-items: center; gap: 6px; padding: 4px 6px 4px 10px; border-radius: 999px; background: #e7ecff; color: var(--navy-600); font-weight: 700; font-size: 14px; }
+.fi-chip-tag button { border: 0; background: rgba(54,81,173,.15); color: inherit; border-radius: 50%; width: 20px; height: 20px; cursor: pointer; line-height: 1; }
+.fi-composer .tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.fi-composer .award { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 10px 12px; border-radius: 12px; background: #fff8ef; border: 1px dashed #f5c79c; }
+.fi-composer .award .input { width: auto; }
+.fi-composer .preview img { max-height: 180px; border-radius: 12px; display: block; }
+.fi-tagpop { position: relative; }
+.fi-tagpop .pop { position: absolute; z-index: 20; top: 100%; left: 0; width: min(340px, 86vw); max-height: 320px; overflow: auto; background: #fff; border-radius: 14px; box-shadow: 0 12px 30px rgba(27,37,89,.22); padding: 8px; margin-top: 6px; }
+.fi-tagpop .pop button { display: flex; width: 100%; align-items: center; gap: 10px; padding: 8px; border: 0; background: none; border-radius: 10px; cursor: pointer; text-align: left; }
+.fi-tagpop .pop button:hover, .fi-tagpop .pop button:focus-visible { background: #f1f3fc; }
+.fi-tagpop .pop .sec { font-size: 12px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; padding: 6px 8px 2px; }
+.fi-gifgrid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; max-height: 360px; overflow: auto; }
+.fi-gifgrid button { border: 0; padding: 0; border-radius: 8px; overflow: hidden; cursor: pointer; background: #eee; aspect-ratio: 1; }
+.fi-gifgrid img { width: 100%; height: 100%; object-fit: cover; display: block; }
+
+/* ---------- medals & trophy case ---------- */
+.fi-medal { display: inline-grid; place-items: center; border-radius: 50%; flex: none; line-height: 1;
+  background: radial-gradient(circle at 35% 30%, #fff 0 8%, transparent 9%), radial-gradient(circle at 50% 50%, color-mix(in srgb, var(--mc) 75%, white) 0 58%, var(--mc) 60% 70%, color-mix(in srgb, var(--mc) 70%, black) 72%);
+  box-shadow: 0 4px 10px rgba(0,0,0,.18), inset 0 -3px 0 rgba(0,0,0,.15); }
+.fi-medal.locked { filter: grayscale(1) brightness(1.15); opacity: .35; }
+.fi-trophy-case { border-radius: 22px; padding: 22px 22px 8px; background: linear-gradient(180deg, #5a3a22, #3f2716); box-shadow: inset 0 0 0 6px #6e4a2d, inset 0 0 40px rgba(0,0,0,.45), var(--shadow); }
+.fi-trophy-case .glass { border-radius: 14px; padding: 18px 16px 4px; background: linear-gradient(135deg, rgba(255,255,255,.14), rgba(255,255,255,.04) 40%, rgba(255,255,255,.1)); box-shadow: inset 0 0 0 1px rgba(255,255,255,.18); }
+.fi-shelf { display: flex; flex-wrap: wrap; justify-content: center; gap: 22px 26px; padding: 10px 6px 0; margin-bottom: 26px; position: relative; min-height: 110px; align-items: flex-end; }
+.fi-shelf::after { content: ''; position: absolute; left: -10px; right: -10px; bottom: -14px; height: 14px; border-radius: 3px; background: linear-gradient(180deg, #a87a4f, #7a5131); box-shadow: 0 6px 10px rgba(0,0,0,.35); }
+.fi-trophy { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 104px; text-align: center; color: #fff6e9; position: relative; }
+.fi-trophy .name { font-size: 13px; font-weight: 700; line-height: 1.2; text-shadow: 0 1px 2px rgba(0,0,0,.5); }
+.fi-trophy .count { position: absolute; top: -4px; right: 14px; background: var(--orange); color: #fff; font-weight: 800; font-size: 12px; border-radius: 999px; padding: 2px 7px; box-shadow: 0 2px 4px rgba(0,0,0,.3); }
+.fi-trophy .when { font-size: 11px; opacity: .7; }
+
+/* ---------- points ledger ---------- */
+.fi-ledger { width: 100%; border-collapse: collapse; }
+.fi-ledger td { padding: 10px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.fi-ledger td.amt { text-align: right; font-weight: 800; white-space: nowrap; font-family: var(--font-display); font-size: 18px; }
+.fi-ledger td.date { white-space: nowrap; color: var(--ink-2); width: 1%; }
+.fi-ledger .plus { color: var(--green); } .fi-ledger .minus { color: var(--red); }
+
+/* ---------- store ---------- */
+.fi-store-item.cant { filter: grayscale(.9); opacity: .55; }
+.fi-store-item.cant button { pointer-events: none; }
+
+/* ---------- leaderboards ---------- */
+.fi-board .rank { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font-weight: 800; font-size: 13px; background: #eef0fb; color: var(--ink-2); flex: none; }
+.fi-board .item:nth-child(1) .rank { background: #fde68a; color: #7a5300; }
+.fi-board .item:nth-child(2) .rank { background: #e5e7eb; color: #374151; }
+.fi-board .item:nth-child(3) .rank { background: #fed7aa; color: #9a3412; }
+
+@media (max-width: 760px) {
+  .fi-modules { grid-template-columns: 1fr; }
+  .fi-hub-hero { padding: 22px 18px; }
+  .fi-hub-hero h1 { font-size: 30px; }
+  .fi-hub-hero .burst { font-size: 40px; right: 12px; }
+  .fi-scale span { width: 46px; height: 46px; font-size: 22px; }
+  .fi-trophy { width: 84px; }
+}

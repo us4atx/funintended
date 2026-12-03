@@ -13,6 +13,22 @@ const tokenKey = () => `fi:${CFG.site}:${CFG.clientId || 'platform'}:session`;
 export function getSession() { try { return JSON.parse(localStorage.getItem(tokenKey())) || null; } catch { return null; } }
 export function setSession(s) { try { s ? localStorage.setItem(tokenKey(), JSON.stringify(s)) : localStorage.removeItem(tokenKey()); } catch {} }
 
+// ---------- sign in once (employee site <-> management site) ----------
+// ssoLink(url) adds the current sign-in to a link to the company's other FunIntended site, in the #fragment
+// (never sent to any server). The other site picks it up on load, saves it and removes it from the address bar.
+export function ssoLink(url) {
+  const s = getSession();
+  if (!s?.token || !url) return url || '';
+  const payload = btoa(unescape(encodeURIComponent(JSON.stringify({ token: s.token, role: s.role, user: s.user && { id: s.user.id, name: s.user.name, email: s.user.email, role: s.user.role } }))));
+  return `${String(url).replace(/#.*$/, '')}#sso=${encodeURIComponent(payload)}`;
+}
+(function pickUpSso() {
+  const m = location.hash.match(/^#sso=([^&]+)/);
+  if (!m) return;
+  try { const s = JSON.parse(decodeURIComponent(escape(atob(decodeURIComponent(m[1]))))); if (s?.token) setSession(s); } catch {}
+  history.replaceState(null, '', location.pathname + location.search + '#/');
+})();
+
 // ---------- API ----------
 export async function api(path, { method = 'GET', body } = {}) {
   const s = getSession();
