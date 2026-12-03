@@ -137,7 +137,10 @@ a.fi-mod:hover { transform: translateY(-2px); box-shadow: 0 12px 30px rgba(43,65
   .fi-modules { grid-template-columns: 1fr; }
   .fi-hub-hero { padding: 22px 18px; }
   .fi-hub-hero h1 { font-size: 30px; }
-  .fi-hub-hero .burst { font-size: 40px; right: 12px; }
+  .fi-hub-hero .burst { display: none; }
+  .fi-hub-hero .stats { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 8px; }
+  .fi-hub-hero .stat-chip { min-width: 0; padding: 8px 10px; }
+  .fi-hub-hero .stat-chip b { font-size: 22px; }
   .fi-scale span { width: 46px; height: 46px; font-size: 22px; }
   .fi-trophy { width: 84px; }
 }

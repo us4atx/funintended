@@ -4,8 +4,11 @@ import {
   CFG, api, capi, getSession, setSession, esc, fmt, fmtDate, timeAgo, avatar, tile, donut, icon, logoMark, shell, hero,
   toast, modal, field, input, textarea, select, toggle, empty, renderLogin, currentRoute, onRoute, formValues,
 } from './shared/fi.js';
+import { ssoLink } from './shared/fi.js';
+import { mountHubAdmin, hubAdminView } from './hub-admin.js';
 
 const root = document.getElementById('root');
+mountHubAdmin({ root, getD: () => D, isAdmin: () => D?.me?.role === 'client_admin' });
 let site = null, D = null, catalog = null;
 
 // Styles only the Management site uses.
@@ -89,11 +92,12 @@ function nav(active) {
     F('games') && { href: '#/games', label: 'Games', icon: 'game', id: 'games' },
     F('train') && { href: '#/training', label: 'Training', icon: 'book', id: 'training' },
     F('fluence') && { href: '#/mentorship', label: 'Mentorship', icon: 'heart', id: 'mentorship' },
+    { href: '#/engage', label: 'Engagement', icon: 'bell', id: 'engage' },
     { section: 'Insights' },
     { href: '#/reports', label: 'Reports', icon: 'chart', id: 'reports' },
     isAdmin() && { href: '#/settings', label: 'Settings', icon: 'gear', id: 'settings' },
     D.client.sites?.employeeUrl && { section: 'Links' },
-    D.client.sites?.employeeUrl && { href: D.client.sites.employeeUrl, label: 'Employee site', icon: 'external', id: '-' },
+    D.client.sites?.employeeUrl && { href: ssoLink(D.client.sites.employeeUrl), label: 'Employee site', icon: 'external', id: '-' },
   ].filter(Boolean);
   return items.map((n) => ({ ...n, active: n.id === active }));
 }
@@ -105,7 +109,7 @@ async function render() {
   const { parts } = currentRoute();
   let [a = '', b = ''] = parts;
   if (a === 'rewards') a = 'store'; // old address for the Company Store
-  const views = { '': dashboard, employees, points, recognition, store, games, training, mentorship, reports, settings };
+  const views = { '': dashboard, employees, points, recognition, store, games, training, mentorship, reports, settings, engage: hubAdminView };
   const brand = `<div class="fi-brand">${D.client.branding.logoUrl ? `<img src="${esc(D.client.branding.logoUrl)}" style="width:52px;height:52px;object-fit:contain">` : logoMark(52)}<div class="name">Fun<small>Intended Manager</small></div></div>`;
   let content;
   try { content = (views[a] || dashboard)(b || undefined); } catch (e) { content = `<div class="card">${empty('⚠️', e.message)}</div>`; console.error(e); }
