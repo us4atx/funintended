@@ -46,6 +46,28 @@ One repository, three site types, five Netlify deployments.
 | Manager | Management + Employee | Same as client admin except employees and settings |
 | Employee | Employee | Recognize, post, redeem rewards, play games, take training, mentorship |
 
+## The Fun Train (training)
+
+All Fun Train code is kept in its own files so other modules can change without touching it:
+
+| Part | File |
+|---|---|
+| API (`/api/c/:clientId/train/*`, `/api/platform/train/*`) | `apps/backend/api/train.mjs` |
+| Preloaded 33-course library (7 categories, modules, exercises, quizzes) | `apps/backend/api/train-library.mjs` |
+| Employee pages: My Trainings, Library, My Accomplishments, course player, certificates | `apps/client-employee/public/train.js` |
+| Management site: reports, assignments, library, course builder, series, people, settings | `apps/client-admin/public/train.js` |
+| Admin panel: library editor and use across clients | `apps/backend/public/train.js` |
+| Shared slide rendering, course builder, styles | `shared/train-view.js`, `shared/train-builder.js`, `shared/train.css` |
+
+* New library courses reach every client automatically (bump `TRAIN_LIBRARY_VERSION`); courses edited in the admin panel are left alone.
+* Courses: introduction (text, objectives, video), modules of slides (text, key points, image, embedded YouTube/Vimeo/Loom/Wistia/Drive/.mp4 video),
+  knowledge checks with instant feedback, practical exercises, and a final assessment (multiple choice, true/false, select-all, put-in-order) with shuffled answers.
+* Grading is done on the server; employees never receive correct answers until they pass or run out of attempts.
+* Per company: default passing score (60%), attempts (3), shuffling and points; each course can override them.
+* Completion pays Fun Rewards points from the company bank (complete + pass bonus + perfect-score bonus, or the optional-course amount),
+  issues a certificate, posts to the feed and awards training badges (stored on `user.badges`, source `train`).
+* Assign to people, departments, positions, locations or everyone, with start and due dates, mandatory/optional and yearly refreshers.
+
 ## Run it locally
 
 Requires Node 18+.

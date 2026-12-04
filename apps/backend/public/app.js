@@ -5,6 +5,7 @@ import {
   api, getSession, setSession, esc, fmt, fmtDate, timeAgo, avatar, tile, icon, logoMark, shell, hero, toast, modal,
   field, input, textarea, select, toggle, empty, renderLogin, currentRoute, onRoute, formValues,
 } from './shared/fi.js';
+import { funTrainPlatform, bindFunTrainPlatform } from './train.js'; // The Fun Train library
 
 const root = document.getElementById('root');
 let me = null;
@@ -30,7 +31,7 @@ const NAV = [
   { section: 'Content' },
   { href: '#/content', label: 'Page Content', icon: 'edit', id: 'content' },
   { href: '#/catalog/games', label: 'Games', icon: 'game', id: 'catalog/games' },
-  { href: '#/catalog/courses', label: 'Trainings', icon: 'book', id: 'catalog/courses' },
+  { href: '#/train', label: 'The Fun Train', icon: 'book', id: 'train' },
   { href: '#/catalog/rewards', label: 'Rewards', icon: 'gift', id: 'catalog/rewards' },
   { section: 'Platform' },
   { href: '#/features', label: 'Features', icon: 'shield', id: 'features' },
@@ -48,7 +49,7 @@ async function render() {
     chip: 'Platform Admin', user: me, content: '<div class="empty">Loading…</div>' });
   const content = document.getElementById('fi-content');
   try {
-    const views = { '': overview, clients: b ? () => clientDetail(b, c || 'overview') : clients, content: contentPage, catalog: () => catalogPage(b), features: featuresPage, admins: adminsPage, deploy: deployPage };
+    const views = { '': overview, clients: b ? () => clientDetail(b, c || 'overview') : clients, content: contentPage, catalog: () => catalogPage(b), features: featuresPage, admins: adminsPage, deploy: deployPage, train: () => funTrainPlatform(b, c) };
     content.innerHTML = await (views[a] || overview)();
   } catch (e) { content.innerHTML = `<div class="card">${empty('⚠️', e.message)}</div>`; }
 }
@@ -304,4 +305,5 @@ root.addEventListener('submit', async (e) => {
   } catch (err) { toast(err.message, true); }
 });
 
+bindFunTrainPlatform(() => render());
 boot();

@@ -6,6 +6,8 @@ import {
 } from './shared/fi.js';
 import { ssoLink } from './shared/fi.js';
 import { mountHubAdmin, hubAdminView, adminFeed } from './hub-admin.js';
+import { trainingAdmin, bindTrainingAdmin } from './train.js'; // The Fun Train lives in train.js
+import { gamesAdmin } from './games.js';
 
 const root = document.getElementById('root');
 mountHubAdmin({ root, getD: () => D, isAdmin: () => D?.me?.role === 'client_admin', refresh: () => refresh() });
@@ -347,22 +349,14 @@ function catalogManager(kind) {
 }
 
 // ---------- Games ----------
-function games(tab = 'results') {
-  const tabs = `<div class="tabs"><button class="${tab === 'results' ? 'on' : ''}" onclick="location.hash='#/games/results'">Results</button><button class="${tab === 'catalog' ? 'on' : ''}" onclick="location.hash='#/games/catalog'">Game Library</button></div>`;
-  const body = tab === 'catalog' ? catalogManager('games') : `<div class="card inner table-wrap"><table class="table"><thead><tr><th>Employee</th><th>Game</th><th>Score</th><th>Points</th><th>When</th></tr></thead><tbody>
-    ${D.results.slice().sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((r) => `<tr><td><div class="row">${avatar(user(r.userId), 'sm')}${esc(user(r.userId).name)}</div></td><td>${esc(game(r.gameId).name)}</td><td>${fmt(r.score)}</td><td>+${r.points}</td><td>${timeAgo(r.createdAt)}</td></tr>`).join('') || `<tr><td colspan="5">${empty('🎮', 'No games played yet')}</td></tr>`}</tbody></table></div>`;
-  return `${hero({ title: 'Fun & Games', subtitle: 'See who’s playing and choose which games are available.' })}${tabs}<section class="card panel">${body}</section>`;
+// Fun & Games lives in games.js (create/schedule/customize games, review, reports, points settings).
+function games(tab) {
+  return gamesAdmin(tab, currentRoute().parts[2], { isAdmin: isAdmin() });
 }
 
-// ---------- Training ----------
-function training(tab = 'assignments') {
-  const tabs = `<div class="tabs"><button class="${tab === 'assignments' ? 'on' : ''}" onclick="location.hash='#/training/assignments'">Assignments</button><button class="${tab === 'catalog' ? 'on' : ''}" onclick="location.hash='#/training/catalog'">Training Library</button></div>`;
-  const today = new Date().toISOString().slice(0, 10);
-  const pill = (a) => a.status === 'completed' ? '<span class="pill green">Completed</span>' : a.due < today ? '<span class="pill red">Overdue</span>' : a.progress > 0 ? `<span class="pill blue">${a.progress}%</span>` : '<span class="pill">Not started</span>';
-  const body = tab === 'catalog' ? catalogManager('courses') : `<div class="spread mb"><p class="ink2">Assign trainings and track progress.</p><button class="btn primary sm" data-act="assign">${icon('plus')} Assign training</button></div>
-    <div class="card inner table-wrap"><table class="table"><thead><tr><th>Employee</th><th>Training</th><th>Due</th><th>Progress</th><th></th></tr></thead><tbody>
-    ${D.assignments.slice().sort((a, b) => (a.due || '').localeCompare(b.due || '')).map((a) => `<tr><td><div class="row">${avatar(user(a.userId), 'sm')}${esc(user(a.userId).name)}</div></td><td>${esc(course(a.courseId).name)}</td><td>${fmtDate(a.due)}</td><td style="min-width:140px"><div class="bar"><span style="width:${a.progress}%"></span></div></td><td>${pill(a)} <button class="btn sm danger" data-act="unassign" data-id="${a.id}">${icon('trash')}</button></td></tr>`).join('') || `<tr><td colspan="5">${empty('🎓', 'No assignments yet')}</td></tr>`}</tbody></table></div>`;
-  return `${hero({ title: 'The Fun Train', subtitle: 'Assign learning, set due dates and see who has finished.' })}${tabs}<section class="card panel">${body}</section>`;
+// ---------- Training (The Fun Train, see train.js) ----------
+function training() {
+  return trainingAdmin({ D, isAdmin, refresh });
 }
 
 // ---------- Mentorship ----------
@@ -468,11 +462,6 @@ root.addEventListener('click', async (e) => {
       return modal({ title: 'Add your own', body: field('Name', input('name', '', 'required')) + field('Description', input('description')) + `<div class="form-grid">${field('Emoji', input('emoji', '⭐'))}${field('Image URL', input('imageUrl'))}</div>` + extra, onSubmit: async (v) => { await capi(`/${kind}`, { method: 'POST', body: v }); toast('Added'); await refresh(); } });
     }
     if (act === 'cat-del') { await capi(`/${kind}/${id}`, { method: 'DELETE' }); toast('Removed'); return refresh(); }
-    if (act === 'assign') return modal({ title: 'Assign training', wide: true, submitLabel: 'Assign',
-      body: field('Training', select('courseId', catalog.courses.map((c) => [c.id, c.name]))) + field('Due date', input('due', new Date(Date.now() + 14 * 864e5).toISOString().slice(0, 10), 'type="date" required'))
-        + `<label style="font-weight:700;color:var(--ink-2)">Assign to</label><div class="fi-cols-3 mt">${people().map((u) => `<label class="toggle"><input type="checkbox" name="users[]" value="${u.id}"><span>${esc(u.name)}</span></label>`).join('')}</div>`,
-      onSubmit: async (v) => { if (!v.users?.length) { toast('Pick at least one person', true); return false; } for (const uid of v.users) await capi('/assignments', { method: 'POST', body: { userId: uid, courseId: v.courseId, due: v.due, progress: 0, status: 'not_started' } }); toast(`Assigned to ${v.users.length}`); await refresh(); } });
-    if (act === 'unassign') { await capi(`/assignments/${id}`, { method: 'DELETE' }); toast('Removed'); return refresh(); }
     if (act === 'pair') return modal({ title: 'New mentorship pairing', body: `<div class="form-grid">${field('Mentor', select('mentorId', people().map((u) => [u.id, u.name])))}${field('Mentee', select('menteeId', people().map((u) => [u.id, u.name]), people()[1]?.id))}</div>${field('Goal', input('goal', '', 'placeholder="e.g. Grow into a team lead role"'))}${field('Planned sessions', input('totalSessions', 6, 'type="number" min="1"'))}`,
       onSubmit: async (v) => { if (v.mentorId === v.menteeId) { toast('Pick two different people', true); return false; } await capi('/mentorships', { method: 'POST', body: { ...v, startedAt: new Date().toISOString().slice(0, 10), notes: [] } }); toast('Paired'); await refresh(); } });
     if (act === 'unpair') { await capi(`/mentorships/${id}`, { method: 'DELETE' }); toast('Removed'); return refresh(); }
@@ -531,4 +520,5 @@ root.addEventListener('submit', async (e) => {
   } catch (err) { toast(err.message, true); }
 });
 
+bindTrainingAdmin();
 boot();

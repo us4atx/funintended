@@ -10,6 +10,8 @@ import { provisionNetlifySites, netlifyConfigured } from './netlify.mjs';
 import { hubRoutes, mediaGet, seedHubDemo } from './hub.mjs';
 import { ensurePoints, applyMonthly, awardPoints, payReward, allocate, spendInStore, returnToBank, bankMove, addLedger, LOW_BANK, STORE_RETURN } from './points.mjs';
 import { mailConfigured, sendMail, buttonEmail } from './mail.mjs';
+import { trainRoutes, trainPlatformRoutes, ensureTrainLibrary, courseSummary } from './train.mjs';
+import { gamesRoutes } from './games.mjs';
 
 const SECRET = () => process.env.FI_SECRET || 'dev-secret-change-me';
 const CLIENT_COLLECTIONS = ['users', 'posts', 'orders', 'assignments', 'mentorships', 'sessions', 'results', 'events', 'games', 'courses', 'rewards'];
@@ -91,6 +93,7 @@ async function loadPlatform() {
     }
     await setDoc('platform', p);
   }
+  if (ensureTrainLibrary(p)) await setDoc('platform', p); // The Fun Train: add new preloaded courses
   return p;
 }
 const indexEntry = (c) => ({ id: c.id, name: c.name, status: c.status, plan: c.plan, createdAt: c.createdAt, sites: c.sites });
@@ -148,7 +151,7 @@ export async function handle(req) {
     const result = await route(ctx);
     return result instanceof Response ? result : json(result ?? { ok: true }, 200, origin);
   } catch (e) {
-    if (!(e instanceof HttpError)) console.error(e);
+    if (!(e instanceof HttpError) && !e.status) console.error(e);
     return json({ error: e.message || 'Server error' }, e.status || 500, origin);
   }
 }
@@ -188,6 +191,7 @@ async function route(ctx) {
   if (a === 'clients') { need(isPlatform(session)); return clientRoutes(ctx); }
 
   // --- client-scoped data (/api/c/:clientId/...) ---
+  if (a === 'c' && b && c === 'fg') return gamesRoutes(ctx, b); // Fun & Games (games.mjs checks sign-in itself)
   if (a === 'c' && b) { need(isMember(session, b), 'Sign in to this client first'); return clientDataRoutes(ctx, b, c, d); }
 
   fail(404, 'Unknown endpoint');
@@ -306,6 +310,7 @@ async function platformRoutes({ parts, method, body, session }) {
     }
     return { clients, catalogs: Object.fromEntries(CATALOGS.map((k) => [k, p.catalogs[k].length])), admins: p.admins.length, audit: p.audit.slice(0, 20), netlifyProvisioning: netlifyConfigured() };
   }
+  if (section === 'train') return trainPlatformRoutes({ method, body, p, getDoc, savePlatform: save }, parts.slice(2)); // The Fun Train library
   if (section === 'features') {
     if (method === 'GET') return { modules: MODULES, subFeatures: SUB_FEATURES };
   }
@@ -515,6 +520,9 @@ async function clientDataRoutes(ctx, cid, col, id) {
   const hubResult = await hubRoutes(ctx, doc, cid, col, id, ctx.parts[4]); // employee hub + Fun Rewards feed (hub.mjs)
   if (hubResult !== undefined) return hubResult;
 
+  // The Fun Train (train.mjs)
+  if (col === 'train') return trainRoutes({ method, body, url: ctx.url, session, p, doc, me, admin, manager, save: () => saveClient(doc) }, ctx.parts.slice(3));
+
   // Everything the employee site needs in one call.
   if (col === 'bootstrap') {
     const { bank, addonRequests, ...clientPublic } = doc.client;
@@ -524,7 +532,7 @@ async function clientDataRoutes(ctx, cid, col, id) {
       users: admin ? doc.users.map(strip) : doc.users.filter((u) => u.active !== false).map((u) => (u.id === me?.id ? strip(u) : publicUser(u))),
       ledger: admin ? doc.ledger : doc.ledger.filter((e) => e.userId === me?.id && e.account !== 'bank'),
       lowBank: LOW_BANK, storeReturn: STORE_RETURN, mailEnabled: mailConfigured(),
-      catalogs: Object.fromEntries(CATALOGS.map((k) => [k, catalogFor(p, doc, k)])),
+      catalogs: Object.fromEntries(CATALOGS.map((k) => [k, k === 'courses' ? catalogFor(p, doc, k).map(courseSummary) : catalogFor(p, doc, k)])),
       posts: doc.posts.slice().sort((x, y) => y.createdAt.localeCompare(x.createdAt)).slice(0, 50),
       orders: manager ? doc.orders : doc.orders.filter((o) => o.userId === me?.id),
       assignments: manager ? doc.assignments : doc.assignments.filter((x) => x.userId === me?.id),
@@ -534,7 +542,7 @@ async function clientDataRoutes(ctx, cid, col, id) {
   if (col === 'catalog') {
     // Full catalogs including hidden items, for the client admin's on/off switches.
     need(manager);
-    return Object.fromEntries(CATALOGS.map((k) => [k, [...p.catalogs[k], ...(doc[k] || []).map((x) => ({ ...x, custom: true }))]]));
+    return Object.fromEntries(CATALOGS.map((k) => { const all = [...p.catalogs[k], ...(doc[k] || []).map((x) => ({ ...x, custom: true }))]; return [k, k === 'courses' ? all.map(courseSummary) : all]; }));
   }
   if (col === 'settings' && method === 'PUT') {
     need(admin, 'Only client admins can change settings');

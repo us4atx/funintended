@@ -4,6 +4,8 @@ import {
   brandBlock, shell, hero, toast, modal, field, input, textarea, select, empty, renderLogin, currentRoute, onRoute,
 } from './shared/fi.js';
 import { postCard, normalizePost, badgeMedal, resolveBadge, miniMarkdown } from './shared/feed.js';
+import { trainPage as funTrainPage, bindTrain } from './train.js'; // The Fun Train lives in train.js
+import { gamesPage as fgPage } from './games.js';
 
 const root = document.getElementById('root');
 let site = null; // public site info (branding, features, pages)
@@ -91,7 +93,7 @@ const MODULE_NAV = {
     { href: '#/', label: 'Home', icon: 'home', id: 'home' },
     { href: '#/train', label: 'My Trainings', icon: 'clipboard', id: '' },
     { href: '#/train/library', label: 'Training Library', icon: 'book', id: 'library' },
-    { href: '#/train/quiz', label: 'Quiz Your Skills', icon: 'rocket', id: 'quiz', feature: 'quizzes' },
+    { href: '#/train/accomplishments', label: 'My Accomplishments', icon: 'trophy', id: 'accomplishments' },
   ],
   fluence: [
     { href: '#/', label: 'Home', icon: 'home', id: 'home' },
@@ -597,32 +599,11 @@ async function attachImage(file) {
 }
 
 // ---------- FUN & GAMES ----------
+// Fun & Games lives in games.js (game library, all 17 games, progress, leaderboards).
 function gamesPage(sub, id) {
-  const pg = site.pages.games;
-  const head = hero({ title: esc(pg.title), subtitle: esc(pg.subtitle), action: `<button class="btn primary big" data-act="play" data-id="${D.catalogs.games[0]?.id || ''}">${icon('plus')} ${esc(pg.cta)} ${icon('chevron')}</button>` });
-  const myBest = gameScore(me().id);
-  const myGamePts = D.results.filter((r) => r.userId === me().id).reduce((s, r) => s + r.points, 0);
-  const recent = D.results.slice().sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 4);
-  const side = `<div class="fi-stack">
-    <div class="card"><h3>My Progress</h3><div class="row mt">${avatar(me(), 'lg').replace('avatar lg', 'avatar')}<div><span style="font-family:var(--font-display);font-size:30px;font-weight:700">${fmt(myBest)}</span> <span class="muted">best score</span><div class="muted">${fmt(myGamePts)} points earned</div></div></div><a class="btn block mt" href="#/games/progress">View Details ${icon('chevron')}</a></div>
-    <div class="card"><h3>Challenges Leaderboard</h3><div class="mt">${leaderboardList(5, 'games')}</div><a class="btn block mt" href="#/games/leaderboard">View Full Leaderboard</a></div>
-  </div>`;
-  let main = '';
-  if (!sub) {
-    main = `<section class="card panel"><div class="card-head"><h2>Game Library</h2><span class="pill blue">${D.catalogs.games.length} games</span></div>
-      <div class="fi-cols-2">${D.catalogs.games.map((g) => `<div class="card inner">${tile(g)}<h3 class="mt">${esc(g.name)}</h3><p class="muted" style="font-size:14px;min-height:40px">${esc(g.description || '')}</p><div class="spread mt"><span class="muted" style="font-size:13px">Up to ${g.points || 100} pts</span><button class="btn primary sm" data-act="play" data-id="${g.id}">Join Now ${icon('chevron')}</button></div></div>`).join('')}</div></section>
-      <section class="card panel"><h2 class="mb">Recent Results</h2><div class="card inner"><div class="list">${recent.map((r) => `<div class="item">${tile(game(r.gameId), 'sq')}<div class="grow"><b>${esc(game(r.gameId).name)}</b> <span class="muted" style="font-size:13px">${esc(r.label || '')}</span><div>${esc(user(r.userId).name)} earned +${fmt(r.points)} points</div></div><span class="pill yellow">${fmt(r.score)} score</span></div>`).join('') || empty('🎲', 'No games played yet')}</div></div></section>`;
-  } else if (sub === 'progress') {
-    const mine = D.results.filter((r) => r.userId === me().id).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-    main = `<section class="card panel"><h2 class="mb">My Progress</h2><div class="fi-cols-3 mb"><div class="card inner stat"><div class="k">Games played</div><div class="v">${mine.length}</div></div><div class="card inner stat"><div class="k">Best score</div><div class="v">${fmt(myBest)}</div></div><div class="card inner stat"><div class="k">Points earned</div><div class="v">${fmt(myGamePts)}</div></div></div>
-      <div class="card inner"><div class="list">${mine.map((r) => `<div class="item">${tile(game(r.gameId), 'sq')}<span class="grow"><b>${esc(game(r.gameId).name)}</b><div class="muted" style="font-size:13px">${timeAgo(r.createdAt)}</div></span><span>${fmt(r.score)}</span><span class="pill green">+${r.points}</span></div>`).join('') || empty('🎮', 'Play a game to see your progress')}</div></div></section>`;
-  } else if (sub === 'leaderboard') {
-    main = `<section class="card panel"><h2 class="mb">Challenges Leaderboard</h2><div class="card inner">${leaderboardList(50, 'games')}</div></section>`;
-  }
-  return `${head}<div class="fi-grid"><div class="fi-stack">${main}</div>${side}</div>`;
+  return fgPage(sub, id, { me: me(), pages: site.pages, reload });
 }
 
-// ---------- THE FUN TRAIN ----------
 function statusPill(a) {
   const today = new Date().toISOString().slice(0, 10);
   if (a.status === 'completed') return '<span class="pill green">Completed</span>';
@@ -632,32 +613,8 @@ function statusPill(a) {
   if (a.status === 'in_progress') return '<span class="pill blue">In progress</span>';
   return '<span class="pill">Not Started</span>';
 }
-function trainPage(sub) {
-  const pg = site.pages.train;
-  const head = hero({ title: esc(pg.title), subtitle: esc(pg.subtitle), action: recognizeBtn(pg.cta) });
-  const mine = D.assignments.filter((a) => a.userId === me().id);
-  const open = mine.filter((a) => a.status !== 'completed').sort((a, b) => a.due.localeCompare(b.due));
-  const done = mine.filter((a) => a.status === 'completed').sort((a, b) => (b.completedAt || '').localeCompare(a.completedAt || ''));
-  const today = new Date().toISOString().slice(0, 10);
-  const overdue = open.filter((a) => a.due < today).length;
-  const pct = mine.length ? (done.length / mine.length) * 100 : 0;
-  const side = `<div class="fi-stack">
-    <div class="card"><h3>Upskill Your Career!</h3><p class="ink2 mt">${esc(pg.promo || '')}</p><div class="center" style="font-size:80px">🦉</div><a class="btn primary block" href="#/train/library">Browse Trainings ${icon('chevron')}</a></div>
-    <div class="card"><h3>Completed vs Overdue</h3><p class="muted" style="font-size:13px">Your assignments</p>${donut(pct, '#22a35a', 'Completed', overdue ? '#f6a13c' : '#e2e5f4')}
-      <div class="spread"><span>🟢 Completed</span><b>${done.length}</b></div><div class="spread"><span>🟠 Overdue</span><b>${overdue}</b></div></div>
-    ${F('quizzes') ? `<div class="card"><h3>Quiz Your Skills!</h3><p class="ink2 mt">Take a quiz to test your skills and see where you can improve.</p><a class="btn primary block mt" href="#/train/quiz">Start a Quiz ${icon('chevron')}</a></div>` : ''}
-  </div>`;
-  let main = '';
-  if (!sub) {
-    main = `<section class="card panel"><h2 class="mb">Assigned Trainings</h2><div class="fi-stack">${open.map((a) => { const c = course(a.courseId); return `<div class="card inner"><div class="row" style="align-items:flex-start"><div class="grow"><h3>${esc(c.name)}</h3><p class="muted">Due: ${fmtDate(a.due, { month: 'long', day: 'numeric' })}</p>
-      ${a.progress > 0 ? `<div class="bar mt"><span style="width:${a.progress}%"></span></div>` : ''}<div class="spread mt">${a.progress > 0 ? `<b>${a.progress}%</b>` : statusPill(a)}${a.progress > 0 ? statusPill(a) : ''}<button class="btn ${a.progress > 0 ? 'primary' : ''} sm" data-act="train" data-id="${a.id}">${a.progress > 0 ? 'Continue' : 'Start Now'} ${icon('chevron')}</button></div></div><div style="width:120px">${tile(c)}</div></div></div>`; }).join('') || empty('🎉', 'No open trainings. Nice work!')}</div></section>
-      <section class="card panel"><h2 class="mb">Completed Trainings</h2><div class="fi-cols-2">${done.map((a) => `<div class="card inner row"><span style="font-size:22px">✅</span><div><b>${esc(course(a.courseId).name)}</b><div class="muted">${fmtDate(a.completedAt)}</div></div></div>`).join('') || empty('📘', 'Nothing completed yet')}</div></section>`;
-  } else if (sub === 'library') {
-    main = `<section class="card panel"><h2 class="mb">Training Library</h2><div class="fi-cols-2">${D.catalogs.courses.map((c) => { const a = mine.find((x) => x.courseId === c.id); return `<div class="card inner">${tile(c)}<h3 class="mt">${esc(c.name)}</h3><p class="muted" style="font-size:14px">${esc(c.description || '')}</p><div class="spread mt"><span class="pill">${esc(c.category || 'General')} · ${c.minutes || 15} min</span>${a ? statusPill(a) : `<button class="btn sm primary" data-act="enroll" data-id="${c.id}">Enroll</button>`}</div></div>`; }).join('')}</div></section>`;
-  } else if (sub === 'quiz') {
-    main = `<section class="card panel"><h2>Quiz Your Skills</h2><p class="ink2 mt mb">Pick a topic. Each quiz is three quick questions.</p><div class="fi-cols-2">${D.catalogs.courses.slice(0, 6).map((c) => `<div class="card inner row">${tile(c, 'sq')}<b class="grow">${esc(c.name)}</b><button class="btn sm primary" data-act="quiz" data-id="${c.id}">Start</button></div>`).join('')}</div></section>`;
-  }
-  return `${head}<div class="fi-grid"><div class="fi-stack">${main}</div>${side}</div>`;
+function trainPage(sub, id) {
+  return funTrainPage(sub, id, { me: me(), site, hero, recognizeBtn, reloadApp: reload });
 }
 
 // ---------- FUNFLUENCE ----------
@@ -808,14 +765,6 @@ root.addEventListener('click', async (e) => {
         } });
     }
     if (act === 'play') { const g = game(id); if (g.id) playGame(g); return; }
-    if (act === 'train') {
-      const a = D.assignments.find((x) => x.id === id); const c = course(a.courseId);
-      return modal({ title: esc(c.name), submitLabel: a.progress >= 70 ? 'Finish course' : 'Complete next lesson',
-        body: `${tile(c)}<p class="mt ink2">${esc(c.description || '')}</p>${c.contentUrl ? `<p class="mt"><a class="btn sm" href="${esc(c.contentUrl)}" target="_blank" rel="noopener">${icon('external')} Open course material</a></p>` : ''}<p class="mt">Lesson ${Math.min(3, Math.floor(a.progress / 34) + 1)} of 3. Work through the material, then mark the lesson complete to save your progress.</p><div class="spread mt"><div class="bar grow"><span style="width:${a.progress}%"></span></div><b style="margin-left:12px">${a.progress}%</b></div>`,
-        onSubmit: async () => { await capi(`/assignments/${id}`, { method: 'PATCH', body: { progress: Math.min(100, a.progress + 34) } }); await reload(); render(); } });
-    }
-    if (act === 'enroll') { await capi('/assignments', { method: 'POST', body: { userId: me().id, courseId: id, due: new Date(Date.now() + 14 * 864e5).toISOString().slice(0, 10), progress: 0, status: 'not_started' } }); toast('Enrolled'); await reload(); return render(); }
-    if (act === 'quiz') { const c = course(id); return trivia(`Quiz: ${c.name}`, (score, correct, total) => toast(`You got ${correct} of ${total} right!`)); }
     if (act === 'note') { const text = document.getElementById('private-note').value.trim(); if (!text) return; await capi(`/mentorships/${id}`, { method: 'PATCH', body: { note: text } }); toast('Note saved'); await reload(); return render(); }
     if (act === 'complete-session') { await capi(`/sessions/${id}`, { method: 'PATCH', body: { status: 'completed' } }); toast('Session marked complete'); await reload(); return render(); }
     if (act === 'reschedule') return modal({ title: 'Reschedule session', body: `<div class="form-grid">${field('Date', input('date', '', 'type="date" required'))}${field('Time', input('time', '14:00', 'type="time" required'))}</div>`, onSubmit: async (v) => { await capi(`/sessions/${id}`, { method: 'PATCH', body: v }); await reload(); render(); } });
@@ -860,4 +809,5 @@ root.addEventListener('submit', async (e) => {
   }
 });
 
+bindTrain();
 boot();

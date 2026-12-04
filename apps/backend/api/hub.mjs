@@ -674,7 +674,8 @@ export function seedHubDemo(doc) {
   ['u-emma', 'u-luke', 'u-ben', 'u-alicia', 'u-john', 'u-jason'].forEach((u, i) => h.pulseResponses.push({ id: uid('pr-'), week: wk, userId: u, answers: [4, 4, 3 + (i % 2), 4, 5 - (i % 3)], at: now() }));
   h.timeOff.push({ id: 'to-demo', userId: 'u-sarah', type: 'Vacation', start: day(21), end: day(23), note: 'Family trip', status: 'approved', createdAt: now() });
   const sarah = doc.users.find((u) => u.id === 'u-sarah');
-  if (sarah) sarah.badges = [
+  if (sarah) sarah.badges = [ // keep any badges seeded earlier (e.g. The Fun Train's)
+    ...(sarah.badges || []),
     { id: 'bg-d1', badgeId: 'b-top', fromUserId: 'u-david', at: new Date(Date.now() - 20 * 864e5).toISOString() },
     { id: 'bg-d2', badgeId: 'b-knowledge', fromUserId: 'u-adam', at: new Date(Date.now() - 40 * 864e5).toISOString() },
     { id: 'bg-d3', badgeId: 'b-attendance', fromUserId: 'u-david', at: new Date(Date.now() - 70 * 864e5).toISOString() },
