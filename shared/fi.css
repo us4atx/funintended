@@ -1,5 +1,7 @@
 /* FunIntended shared design system — used by all three sites. */
-@import url('https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Nunito:wght@400;600;700;800&display=swap');
+/* Fun Intended type: Baloo 2 (rounded, bold, like the logo) for headings; Outfit for everything else. */
+@import url('https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;600;700;800&family=Outfit:wght@400;500;600;700&display=swap');
+@import url('./hub.css');
 
 :root {
   /* 800/900 and orange-2 are derived, so a client's own colors (set inline on <html>) carry through the gradients. */
@@ -22,8 +24,8 @@
   --radius: 16px;
   --shadow: 0 6px 24px rgba(43, 65, 146, 0.12), 0 1px 2px rgba(43, 65, 146, 0.08);
   --sidebar-w: 230px;
-  --font: 'Nunito', system-ui, -apple-system, Segoe UI, sans-serif;
-  --font-display: 'Fredoka', 'Nunito', system-ui, sans-serif;
+  --font: 'Outfit', system-ui, -apple-system, Segoe UI, sans-serif;
+  --font-display: 'Baloo 2', 'Outfit', system-ui, sans-serif;
 }
 
 * { box-sizing: border-box; }
