@@ -11,6 +11,7 @@ import { hubRoutes, mediaGet, seedHubDemo } from './hub.mjs';
 import { ensurePoints, applyMonthly, awardPoints, payReward, allocate, spendInStore, returnToBank, bankMove, addLedger, LOW_BANK, STORE_RETURN } from './points.mjs';
 import { mailConfigured, sendMail, buttonEmail } from './mail.mjs';
 import { trainRoutes, trainPlatformRoutes, ensureTrainLibrary, courseSummary } from './train.mjs';
+import { gamesRoutes } from './games.mjs';
 
 const SECRET = () => process.env.FI_SECRET || 'dev-secret-change-me';
 const CLIENT_COLLECTIONS = ['users', 'posts', 'orders', 'assignments', 'mentorships', 'sessions', 'results', 'events', 'games', 'courses', 'rewards'];
@@ -190,6 +191,7 @@ async function route(ctx) {
   if (a === 'clients') { need(isPlatform(session)); return clientRoutes(ctx); }
 
   // --- client-scoped data (/api/c/:clientId/...) ---
+  if (a === 'c' && b && c === 'fg') return gamesRoutes(ctx, b); // Fun & Games (games.mjs checks sign-in itself)
   if (a === 'c' && b) { need(isMember(session, b), 'Sign in to this client first'); return clientDataRoutes(ctx, b, c, d); }
 
   fail(404, 'Unknown endpoint');

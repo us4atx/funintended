@@ -7,6 +7,7 @@ import {
 import { ssoLink } from './shared/fi.js';
 import { mountHubAdmin, hubAdminView, adminFeed } from './hub-admin.js';
 import { trainingAdmin, bindTrainingAdmin } from './train.js'; // The Fun Train lives in train.js
+import { gamesAdmin } from './games.js';
 
 const root = document.getElementById('root');
 mountHubAdmin({ root, getD: () => D, isAdmin: () => D?.me?.role === 'client_admin', refresh: () => refresh() });
@@ -348,11 +349,9 @@ function catalogManager(kind) {
 }
 
 // ---------- Games ----------
-function games(tab = 'results') {
-  const tabs = `<div class="tabs"><button class="${tab === 'results' ? 'on' : ''}" onclick="location.hash='#/games/results'">Results</button><button class="${tab === 'catalog' ? 'on' : ''}" onclick="location.hash='#/games/catalog'">Game Library</button></div>`;
-  const body = tab === 'catalog' ? catalogManager('games') : `<div class="card inner table-wrap"><table class="table"><thead><tr><th>Employee</th><th>Game</th><th>Score</th><th>Points</th><th>When</th></tr></thead><tbody>
-    ${D.results.slice().sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((r) => `<tr><td><div class="row">${avatar(user(r.userId), 'sm')}${esc(user(r.userId).name)}</div></td><td>${esc(game(r.gameId).name)}</td><td>${fmt(r.score)}</td><td>+${r.points}</td><td>${timeAgo(r.createdAt)}</td></tr>`).join('') || `<tr><td colspan="5">${empty('🎮', 'No games played yet')}</td></tr>`}</tbody></table></div>`;
-  return `${hero({ title: 'Fun & Games', subtitle: 'See who’s playing and choose which games are available.' })}${tabs}<section class="card panel">${body}</section>`;
+// Fun & Games lives in games.js (create/schedule/customize games, review, reports, points settings).
+function games(tab) {
+  return gamesAdmin(tab, currentRoute().parts[2], { isAdmin: isAdmin() });
 }
 
 // ---------- Training (The Fun Train, see train.js) ----------
