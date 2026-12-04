@@ -1,5 +1,6 @@
 // Default data used the first time the platform starts, and when a new
 // client is provisioned. Everything here is editable from the admin panel.
+import { TRAIN_LIBRARY } from './train-library.mjs';
 
 export const MODULES = [
   { id: 'rewards', name: 'Fun Rewards', tagline: 'Celebrate. Motivate. Retain.', icon: '🏆', description: 'Recognition feed, points, rewards shop, birthdays and anniversaries.' },
@@ -43,16 +44,8 @@ export const DEFAULT_GAMES = [
   { id: 'g-quiz', name: 'Quiz Quest', description: 'Level up by answering a new quiz each day.', emoji: '🧭', color: '#ef4444', type: 'trivia', points: 210 },
 ];
 
-export const DEFAULT_COURSES = [
-  { id: 'c-pm', name: 'Project Management Essentials', description: 'Plan, run and close projects with confidence.', emoji: '📋', minutes: 45, category: 'Management' },
-  { id: 'c-lead', name: 'Leadership Basics', description: 'Core habits of effective team leaders.', emoji: '♟️', minutes: 30, category: 'Leadership' },
-  { id: 'c-cyber', name: 'Cybersecurity Awareness', description: 'Spot phishing and protect company data.', emoji: '🛡️', minutes: 20, category: 'Compliance' },
-  { id: 'c-time', name: 'Time Management Tips', description: 'Prioritize work and protect your focus.', emoji: '⏳', minutes: 15, category: 'Productivity' },
-  { id: 'c-comm', name: 'Effective Communication', description: 'Clear, kind and concise communication.', emoji: '💬', minutes: 25, category: 'Soft skills' },
-  { id: 'c-cs', name: 'Customer Service Excellence', description: 'Turn every interaction into a great experience.', emoji: '⭐', minutes: 35, category: 'Customer' },
-  { id: 'c-team', name: 'Team Building Techniques', description: 'Build trust and momentum in your team.', emoji: '🤝', minutes: 20, category: 'Leadership' },
-  { id: 'c-privacy', name: 'Data Privacy Essentials', description: 'Handle personal data the right way.', emoji: '🔒', minutes: 20, category: 'Compliance' },
-];
+// The Fun Train's preloaded library (33 courses): see train-library.mjs.
+export const DEFAULT_COURSES = TRAIN_LIBRARY;
 
 export const DEFAULT_REWARDS = [
   { id: 'r-amazon', name: 'Amazon Gift Card', description: '$25 digital gift card', emoji: '🎁', cost: 2500, category: 'Gift cards' },
@@ -136,16 +129,34 @@ export function demoData(doc, passwordHash) {
     { id: 'o2', userId: 'u-sarah', rewardId: 'r-mug', name: 'Coffee Mug', cost: 800, status: 'Completed', createdAt: t(24 * 30) },
     { id: 'o3', userId: 'u-sarah', rewardId: 'r-movie', name: 'Movie Tickets', cost: 1500, status: 'Processing', createdAt: t(24 * 2) },
   );
+  // The Fun Train: Sarah has a mix of overdue, due-soon, in-progress and completed trainings.
+  const A = (id, courseId, due, extra = {}) => ({ id, userId: 'u-sarah', courseId, due, assignedAt: day(-21) + 'T15:00:00.000Z', assignedBy: 'u-admin', mandatory: true, progress: 0, status: 'not_started', seen: [], attempts: [], ...extra });
+  const done = (d, score) => ({ status: 'completed', progress: 100, completedAt: day(d) + 'T16:00:00.000Z', passed: true, bestScore: score, pointsAwarded: score === 100 ? 40 : 30,
+    attempts: [{ at: day(d) + 'T16:00:00.000Z', score, passed: true, missed: score === 100 ? [] : ['q2'] }], timeSpent: 35 * 60, activityDays: [day(d)] });
   doc.assignments.push(
-    { id: 'a1', userId: 'u-sarah', courseId: 'c-pm', due: day(0), progress: 67, status: 'in_progress' },
-    { id: 'a2', userId: 'u-sarah', courseId: 'c-lead', due: day(-5), progress: 0, status: 'not_started' },
-    { id: 'a3', userId: 'u-sarah', courseId: 'c-cyber', due: day(7), progress: 0, status: 'pending' },
-    { id: 'a4', userId: 'u-sarah', courseId: 'c-time', due: day(20), progress: 0, status: 'not_started' },
-    { id: 'a5', userId: 'u-sarah', courseId: 'c-comm', due: day(-30), progress: 100, status: 'completed', completedAt: day(-28) },
-    { id: 'a6', userId: 'u-sarah', courseId: 'c-cs', due: day(-35), progress: 100, status: 'completed', completedAt: day(-33) },
-    { id: 'a7', userId: 'u-sarah', courseId: 'c-team', due: day(-40), progress: 100, status: 'completed', completedAt: day(-38) },
-    { id: 'a8', userId: 'u-sarah', courseId: 'c-privacy', due: day(-48), progress: 100, status: 'completed', completedAt: day(-46) },
+    A('a1', 'c-giving-receiving-feedback', day(2), { progress: 45, status: 'in_progress', seen: ['intro', 's:m1:m1s1', 's:m2:m2s1'], startedAt: day(-2), activityDays: [day(-2), day(-1)], timeSpent: 14 * 60 }),
+    A('a2', 'c-lead', day(-5)),
+    A('a3', 'c-cyber', day(6), { mandatory: true }),
+    A('a4', 'c-time', day(20), { mandatory: false }),
+    A('a5', 'c-comm', day(-30), done(-28, 100)),
+    A('a6', 'c-cs', day(-35), done(-33, 67)),
+    A('a7', 'c-team', day(-40), done(-38, 100)),
+    A('a8', 'c-privacy', day(-48), done(-46, 100)),
+    { ...A('a9', 'c-workplace-etiquette', day(10)), userId: 'u-luke' },
+    { ...A('a10', 'c-cyber', day(-3)), userId: 'u-luke' },
+    { ...A('a11', 'c-cyber', day(-3), done(-4, 67)), userId: 'u-emma' },
+    { ...A('a12', 'c-cyber', day(-3), { progress: 60, status: 'in_progress', seen: ['intro', 's:m1:m1s1', 's:m2:m2s1', 's:m3:m3s1'], attempts: [{ at: day(-1) + 'T10:00:00.000Z', score: 33, passed: false, missed: ['q1', 'q3'] }], bestScore: 33, timeSpent: 25 * 60 }), userId: 'u-ben' },
   );
+  const names = { 'c-comm': 'Professional Communication', 'c-cs': 'Customer Service Excellence', 'c-team': 'Building and Managing Effective Teams', 'c-privacy': 'Data Privacy and Information Security', 'c-cyber': 'Cybersecurity Awareness' };
+  doc.certificates = doc.assignments.filter((a) => a.status === 'completed').map((a) => {
+    a.certificateId = `cert-${a.id}`;
+    return { id: a.certificateId, userId: a.userId, userName: doc.users.find((u) => u.id === a.userId)?.name, courseId: a.courseId, courseName: names[a.courseId], completedAt: a.completedAt, score: a.bestScore, passingScore: 60, courseVersion: 1, issuedAt: a.completedAt };
+  });
+  doc.users.find((u) => u.id === 'u-sarah').badges = [
+    { id: 'bg-tr1', badgeId: 'tr-first-course', at: day(-46) + 'T16:00:00.000Z', fromUserId: null, postId: null, source: 'train', name: 'First Course Completed', emoji: '🎓', color: '#3651ad' },
+    { id: 'bg-tr2', badgeId: 'tr-perfect-score', at: day(-46) + 'T16:00:00.000Z', fromUserId: null, postId: null, source: 'train', name: 'Perfect Score', emoji: '💯', color: '#3651ad' },
+    { id: 'bg-tr3', badgeId: 'tr-learning-enthusiast', at: day(-33) + 'T16:00:00.000Z', fromUserId: null, postId: null, source: 'train', name: 'Learning Enthusiast', emoji: '📚', color: '#3651ad' },
+  ];
   doc.mentorships.push({ id: 'm1', mentorId: 'u-david', menteeId: 'u-sarah', startedAt: day(-60), goal: 'Grow into a team lead role', totalSessions: 6, notes: [] });
   doc.sessions.push(
     { id: 's1', mentorshipId: 'm1', title: 'Introductory Meeting', date: day(-58), time: '14:00', status: 'completed' },
