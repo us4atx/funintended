@@ -7,6 +7,8 @@ import crypto from 'node:crypto';
 import { getDoc, setDoc, deleteDoc } from './store.mjs';
 import { platformSeed, newClientDoc, demoData, MODULES, SUB_FEATURES } from './seed.mjs';
 import { provisionNetlifySites, netlifyConfigured } from './netlify.mjs';
+import { ensurePoints, applyMonthly, awardPoints, payReward, allocate, spendInStore, returnToBank, bankMove, addLedger, LOW_BANK, STORE_RETURN } from './points.mjs';
+import { mailConfigured, sendMail, buttonEmail } from './mail.mjs';
 
 const SECRET = () => process.env.FI_SECRET || 'dev-secret-change-me';
 const CLIENT_COLLECTIONS = ['users', 'posts', 'orders', 'assignments', 'mentorships', 'sessions', 'results', 'events', 'games', 'courses', 'rewards'];
@@ -55,7 +57,11 @@ function verify(token) {
   const p = JSON.parse(Buffer.from(body, 'base64url').toString());
   return p.exp > Date.now() ? p : null;
 }
-const strip = (u) => { if (!u) return u; const { passwordHash, ...rest } = u; return rest; };
+const strip = (u) => { if (!u) return u; const { passwordHash, invite, ...rest } = u; return { ...rest, invited: !passwordHash }; };
+// What other employees may see about a person (no home address).
+const publicUser = (u) => { const { address, ...rest } = strip(u); return rest; };
+const addressOnFile = (u) => !!(u?.address && ['line1', 'city', 'state', 'zip'].every((k) => String(u.address[k] || '').trim()));
+const hashToken = (t) => crypto.createHash('sha256').update(String(t)).digest('hex');
 const tempPassword = () => crypto.randomBytes(5).toString('hex');
 
 // ---------- data access ----------
@@ -90,6 +96,9 @@ const indexEntry = (c) => ({ id: c.id, name: c.name, status: c.status, plan: c.p
 async function loadClient(id) {
   const c = await getDoc(`client/${id}`);
   if (!c) fail(404, 'Client not found');
+  // Points bank + ledger for clients created before they existed, and the automatic purchase on the 1st.
+  const a = ensurePoints(c), b = applyMonthly(c);
+  if (a || b) await setDoc(`client/${id}`, c);
   return c;
 }
 const saveClient = (doc) => setDoc(`client/${doc.client.id}`, doc);
@@ -97,6 +106,12 @@ const saveClient = (doc) => setDoc(`client/${doc.client.id}`, doc);
 const actor = (s) => (s?.via === 'us4' ? `${s.name} (US4)` : s?.userId);
 function audit(p, who, action, detail) {
   p.audit = [{ at: now(), who, action, detail }, ...(p.audit || [])].slice(0, 200);
+}
+
+// Feed post when someone earns a completion reward ("Sarah completed HR Training and earned 20 points!").
+function announce(doc, user, text, points, kind) {
+  if (doc.client.rewards?.announce === false || !user) return;
+  doc.posts.push({ id: uid('p-'), type: 'achievement', kind, authorId: user.id, text, points: points || 0, likes: [], comments: [], createdAt: now() });
 }
 
 // Merge platform catalog + client additions, minus anything the client hid.
@@ -145,6 +160,9 @@ async function route(ctx) {
   // --- auth ---
   if (a === 'auth' && b === 'login' && method === 'POST') return login(body);
   if (a === 'auth' && b === 'us4' && method === 'POST') return us4Login(body);
+  if (a === 'auth' && b === 'invite' && method === 'GET') return inviteInfo(ctx.url.searchParams.get('clientId'), ctx.url.searchParams.get('token'));
+  if (a === 'auth' && b === 'invite' && method === 'POST') return acceptInvite(body);
+  if (a === 'auth' && b === 'forgot' && method === 'POST') return forgotPassword(body);
   if (a === 'auth' && b === 'me') {
     need(session, 'Not signed in');
     if (session.via === 'us4') return { role: 'platform', user: { id: session.userId, name: session.name, email: session.email, via: 'us4' } };
@@ -159,7 +177,7 @@ async function route(ctx) {
     const doc = await loadClient(b);
     const cl = doc.client;
     if (cl.status !== 'active') fail(403, 'This site is not active');
-    return { id: cl.id, name: cl.name, branding: cl.branding, features: cl.features, modules: MODULES, pages: pagesFor(p, doc), recognition: cl.recognition, sites: cl.sites };
+    return { id: cl.id, name: cl.name, branding: cl.branding, features: cl.features, modules: MODULES, pages: pagesFor(p, doc), recognition: cl.recognition, sites: cl.sites, mailEnabled: mailConfigured() };
   }
 
   // --- platform administration ---
@@ -183,8 +201,65 @@ async function login({ email, password, clientId }) {
   await loadPlatform();
   const doc = await loadClient(clientId);
   const u = doc.users.find((x) => x.email === email && x.active !== false);
+  if (u && !u.passwordHash) fail(401, 'Your account is waiting for you to choose a password. Use the link in your welcome email, or ask your admin to resend it.');
   if (!u || !checkPassword(password, u.passwordHash)) fail(401, 'Wrong email or password');
   return { token: sign({ role: u.role, userId: u.id, clientId }), user: strip(u), role: u.role };
+}
+
+// ---------- onboarding: invite email + choose your own password ----------
+const INVITE_DAYS = 7;
+function newInvite(u) {
+  const token = crypto.randomBytes(24).toString('base64url');
+  u.invite = { hash: hashToken(token), exp: Date.now() + INVITE_DAYS * 864e5 };
+  return token;
+}
+function inviteUrl(doc, token) {
+  const base = String(doc.client.sites?.employeeUrl || '').replace(/\/+$/, '');
+  return `${base}/#/welcome/${token}`;
+}
+// Sends the welcome (or password reset) email. Returns { sent, reason, url } so the admin can share the link by hand
+// when email isn't set up.
+async function sendInvite(doc, u, token, reset = false) {
+  const url = inviteUrl(doc, token);
+  const company = doc.client.branding?.companyName || doc.client.name;
+  const msg = reset
+    ? buttonEmail({ company, heading: 'Reset your password', lines: [`Hi ${u.name.split(' ')[0]},`, `Use the button below to choose a new password for ${company} on Fun Intended. The link works for ${INVITE_DAYS} days.`], button: 'Choose a new password', url })
+    : buttonEmail({ company, heading: `Welcome to ${company} on Fun Intended!`, lines: [`Hi ${u.name.split(' ')[0]},`, `You've been added to ${company}'s recognition and rewards site. Click the button to choose your password and sign in. Your sign-in email is ${u.email}.`, `The link works for ${INVITE_DAYS} days.`], button: 'Choose my password', url });
+  const r = await sendMail({ to: u.email, subject: reset ? `Reset your ${company} password` : `Welcome to ${company} on Fun Intended`, ...msg });
+  return { ...r, url };
+}
+async function findInvite(clientId, token) {
+  if (!clientId || !token) fail(400, 'This link is incomplete');
+  const doc = await loadClient(clientId);
+  const h = hashToken(token);
+  const u = doc.users.find((x) => x.invite?.hash === h);
+  if (!u || u.active === false) fail(404, 'This link is no longer valid. Ask your admin to send a new one.');
+  if (u.invite.exp < Date.now()) fail(410, 'This link has expired. Ask your admin to send a new one.');
+  return { doc, u };
+}
+async function inviteInfo(clientId, token) {
+  const { doc, u } = await findInvite(clientId, token);
+  return { name: u.name, email: u.email, company: doc.client.branding?.companyName || doc.client.name, reset: !!u.passwordHash };
+}
+async function acceptInvite({ clientId, token, password }) {
+  if (String(password || '').length < 8) fail(400, 'Choose a password with at least 8 characters');
+  const { doc, u } = await findInvite(clientId, token);
+  u.passwordHash = hashPassword(password);
+  delete u.invite;
+  u.activatedAt ||= now();
+  await saveClient(doc);
+  return { token: sign({ role: u.role, userId: u.id, clientId }), user: strip(u), role: u.role };
+}
+async function forgotPassword({ clientId, email }) {
+  const doc = await loadClient(clientId);
+  const u = doc.users.find((x) => x.email === String(email || '').trim().toLowerCase() && x.active !== false);
+  // Same answer whether or not the email exists, so this can't be used to discover who works there.
+  const answer = { ok: true, message: mailConfigured() ? 'If that email is on file, a reset link is on its way.' : 'Email is not set up for this site yet. Ask your admin to resend your sign-in link.' };
+  if (!u || !mailConfigured()) return answer;
+  const token = newInvite(u);
+  await saveClient(doc);
+  await sendInvite(doc, u, token, true);
+  return answer;
 }
 
 // ---------- US4 Site Admin sign-in ----------
@@ -305,7 +380,10 @@ async function clientRoutes({ parts, method, body, session }) {
     if (method === 'GET') return { ...doc.client, counts: Object.fromEntries(CLIENT_COLLECTIONS.map((k) => [k, (doc[k] || []).length])), deploy: deployInstructions(doc.client) };
     if (method === 'PUT') {
       const allowed = ['name', 'plan', 'status', 'features', 'branding', 'sites', 'pageOverrides', 'hidden', 'recognition'];
-      for (const k of allowed) if (k in body) doc.client[k] = typeof body[k] === 'object' && !Array.isArray(body[k]) ? { ...doc.client[k], ...body[k] } : body[k];
+      for (const k of [...allowed, 'adminLimit', 'marketplaceUrl', 'rewards']) if (k in body) doc.client[k] = body[k] && typeof body[k] === 'object' && !Array.isArray(body[k]) ? { ...doc.client[k], ...body[k] } : body[k];
+      if (body.adminLimit != null) doc.client.adminLimit = Math.max(1, Math.round(Number(body.adminLimit) || 1));
+      // The bank balance only changes through the ledger; FunIntended can set the monthly purchase amount.
+      if (body.bank && 'monthlyPoints' in body.bank) doc.client.bank.monthlyPoints = Math.max(0, Math.round(Number(body.bank.monthlyPoints) || 0));
       await saveClient(doc);
       Object.assign(p.clients.find((x) => x.id === id), indexEntry(doc.client));
       audit(p, actor(session), 'update client', id);
@@ -325,7 +403,7 @@ async function clientRoutes({ parts, method, body, session }) {
     if (r.sites) { doc.client.sites = { ...doc.client.sites, ...r.sites }; await saveClient(doc); }
     return r;
   }
-  if (sub === 'users') return userRoutes(doc, method, subId, body, true);
+  if (sub === 'users') return userRoutes(doc, method, subId, body, true, null);
   fail(404, 'Unknown client endpoint');
 }
 
@@ -337,30 +415,95 @@ function deployInstructions(cl) {
   };
 }
 
-async function userRoutes(doc, method, id, body, canManage) {
+const ROLES = ['employee', 'manager', 'client_admin'];
+const adminCount = (doc, exceptId) => doc.users.filter((u) => u.role === 'client_admin' && u.id !== exceptId).length;
+// Each client has a limited number of admins (1 unless FunIntended raises client.adminLimit).
+function checkRole(doc, role, userId, byPlatform) {
+  if (!ROLES.includes(role)) fail(400, 'Role must be employee, manager or admin');
+  if (role === 'client_admin' && adminCount(doc, userId) >= (doc.client.adminLimit || 1) && !byPlatform) {
+    const n = doc.client.adminLimit || 1;
+    fail(400, `Your company can have ${n} admin${n === 1 ? '' : 's'}. Make this person a manager instead, or ask FunIntended to raise the limit.`);
+  }
+}
+const isDate = (d) => /^\d{4}-\d{2}-\d{2}$/.test(String(d || ''));
+function cleanAddress(a) {
+  if (!a || typeof a !== 'object') return undefined;
+  const out = {};
+  for (const k of ['line1', 'line2', 'city', 'state', 'zip', 'country']) out[k] = String(a[k] || '').trim().slice(0, 120);
+  return out;
+}
+
+// actorId: who is doing it (a client user id, or null for a FunIntended platform admin).
+async function userRoutes(doc, method, id, body, canManage, actorId = null) {
+  const byPlatform = !actorId;
   if (method === 'GET' && !id) return doc.users.map(strip);
-  need(canManage);
-  if (method === 'POST') {
-    const email = String(body.email || '').trim().toLowerCase() || fail(400, 'Email is required');
+  need(canManage, 'Only your company admin can change employees');
+  if (method === 'POST' && !id) {
+    const email = String(body.email || '').trim().toLowerCase();
+    const name = String(body.name || '').trim();
+    const missing = [!name && 'name', !email && 'email', !isDate(body.hireDate) && 'hire date', !isDate(body.birthday) && 'birthdate'].filter(Boolean);
+    if (missing.length) fail(400, `Please fill in: ${missing.join(', ')}`);
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) fail(400, 'That email address does not look right');
     if (doc.users.some((x) => x.email === email)) fail(409, 'A user with that email already exists');
-    const password = body.password || tempPassword();
-    const u = { id: uid('u-'), name: body.name || email, email, role: body.role || 'employee', title: body.title || '', department: body.department || '',
-      birthday: body.birthday || '', hireDate: body.hireDate || '', points: Number(body.points || 0), passwordHash: hashPassword(password), active: true, createdAt: now() };
+    const role = body.role || 'employee';
+    checkRole(doc, role, null, byPlatform);
+    const u = { id: uid('u-'), name, email, role, title: body.title || '', department: body.department || '',
+      birthday: body.birthday, hireDate: body.hireDate, points: 0, allowance: 0, address: cleanAddress(body.address) || {},
+      passwordHash: null, active: true, createdAt: now(), addedBy: actorId };
+    // FunIntended platform admins may still set a starting password; client admins never do (the employee picks it).
+    if (byPlatform && body.password) u.passwordHash = hashPassword(body.password);
+    const token = u.passwordHash ? null : newInvite(u);
     doc.users.push(u); await saveClient(doc);
-    return { user: strip(u), password };
+    const invite = token ? await sendInvite(doc, u, token) : null;
+    return { user: strip(u), invite };
   }
   const u = doc.users.find((x) => x.id === id) || fail(404, 'User not found');
+  if (method === 'POST' && body.action === 'invite') {
+    // (Re)send the welcome email, e.g. it went to spam or the link expired. Also works as a password reset.
+    const token = newInvite(u); await saveClient(doc);
+    return { invite: await sendInvite(doc, u, token, !!u.passwordHash) };
+  }
+  if (method === 'POST' && body.action === 'allocate') {
+    // Give a manager more points to hand out, from the company bank.
+    allocate(doc, actorId, u.id, body.points); await saveClient(doc);
+    return strip(u);
+  }
   if (method === 'PUT') {
-    for (const k of ['name', 'email', 'role', 'title', 'department', 'birthday', 'hireDate', 'active', 'points']) if (k in body) u[k] = k === 'points' ? Number(body[k]) : body[k];
-    if (body.password) u.passwordHash = hashPassword(body.password);
+    if ('role' in body && body.role !== u.role) {
+      if (u.id === actorId) fail(400, "You can't change your own role");
+      checkRole(doc, body.role, u.id, byPlatform);
+    }
+    if ('active' in body && !body.active && u.id === actorId) fail(400, "You can't switch yourself off");
+    if ('email' in body) {
+      const email = String(body.email || '').trim().toLowerCase();
+      if (!email) fail(400, 'Email is required');
+      if (doc.users.some((x) => x.email === email && x.id !== u.id)) fail(409, 'A user with that email already exists');
+      body.email = email;
+    }
+    for (const k of ['name', 'birthday', 'hireDate']) if (k in body && !String(body[k] || '').trim()) fail(400, `${k === 'hireDate' ? 'Hire date' : k === 'birthday' ? 'Birthdate' : 'Name'} is required`);
+    // Points are never edited directly: they only change through awards, spending and the ledger.
+    for (const k of ['name', 'email', 'role', 'title', 'department', 'birthday', 'hireDate', 'active']) if (k in body) u[k] = k === 'active' ? !!body[k] : body[k];
+    if ('address' in body) u.address = cleanAddress(body.address);
+    if (byPlatform && body.password) u.passwordHash = hashPassword(body.password);
+    if ('active' in body) u[body.active ? 'reactivatedAt' : 'deactivatedAt'] = now();
     await saveClient(doc); return strip(u);
   }
-  if (method === 'DELETE') { doc.users = doc.users.filter((x) => x.id !== id); await saveClient(doc); return { ok: true }; }
+  if (method === 'DELETE') {
+    // Two safety steps: the person must be switched off first, and the screen asks for confirmation.
+    if (u.active !== false) fail(400, `Switch ${u.name} off before deleting them.`);
+    if (u.id === actorId) fail(400, "You can't delete yourself");
+    if (u.role === 'client_admin' && adminCount(doc, u.id) === 0) fail(400, 'This is the only admin. Make someone else admin first.');
+    const returned = returnToBank(doc, u);
+    doc.users = doc.users.filter((x) => x.id !== id);
+    (doc.removedUsers ||= []).push({ id: u.id, name: u.name, email: u.email, removedAt: now(), removedBy: actorId, pointsReturned: returned });
+    await saveClient(doc); return { ok: true, pointsReturned: returned };
+  }
   fail(405, 'Method not allowed');
 }
 
 // ---------- /api/c/:clientId/... ----------
-async function clientDataRoutes({ method, body, session }, cid, col, id) {
+async function clientDataRoutes(ctx, cid, col, id) {
+  const { method, body, session } = ctx;
   const p = await loadPlatform();
   const doc = await loadClient(cid);
   const me = doc.users.find((x) => x.id === session.userId);
@@ -369,9 +512,13 @@ async function clientDataRoutes({ method, body, session }, cid, col, id) {
 
   // Everything the employee site needs in one call.
   if (col === 'bootstrap') {
+    const { bank, addonRequests, ...clientPublic } = doc.client;
     return {
-      client: doc.client, pages: pagesFor(p, doc), me: strip(me),
-      users: doc.users.filter((u) => u.active !== false).map(strip),
+      client: manager ? doc.client : clientPublic, pages: pagesFor(p, doc), me: me && { ...strip(me), addressOnFile: addressOnFile(me) },
+      // Admins see everyone (including people switched off); everyone else sees active people without home addresses.
+      users: admin ? doc.users.map(strip) : doc.users.filter((u) => u.active !== false).map((u) => (u.id === me?.id ? strip(u) : publicUser(u))),
+      ledger: admin ? doc.ledger : doc.ledger.filter((e) => e.userId === me?.id && e.account !== 'bank'),
+      lowBank: LOW_BANK, storeReturn: STORE_RETURN, mailEnabled: mailConfigured(),
       catalogs: Object.fromEntries(CATALOGS.map((k) => [k, catalogFor(p, doc, k)])),
       posts: doc.posts.slice().sort((x, y) => y.createdAt.localeCompare(x.createdAt)).slice(0, 50),
       orders: manager ? doc.orders : doc.orders.filter((o) => o.userId === me?.id),
@@ -387,18 +534,81 @@ async function clientDataRoutes({ method, body, session }, cid, col, id) {
   if (col === 'settings' && method === 'PUT') {
     need(admin, 'Only client admins can change settings');
     for (const k of ['branding', 'recognition', 'pageOverrides', 'hidden']) if (k in body) doc.client[k] = { ...doc.client[k], ...body[k] };
-    // Feature switches are owned by the platform admin panel, not the client.
+    if (body.rewards) {
+      const r = doc.client.rewards;
+      for (const k of ['training', 'game', 'gameMinScore', 'mentorship']) if (k in body.rewards) r[k] = Math.max(0, Math.round(Number(body.rewards[k]) || 0));
+      if ('announce' in body.rewards) r.announce = !!body.rewards.announce;
+    }
+    if (body.bank && 'monthlyPoints' in body.bank) doc.client.bank.monthlyPoints = Math.max(0, Math.round(Number(body.bank.monthlyPoints) || 0));
+    if ('marketplaceUrl' in body) {
+      const u = String(body.marketplaceUrl || '').trim();
+      if (u && !/^https:\/\//.test(u)) fail(400, 'The marketplace link must start with https://');
+      doc.client.marketplaceUrl = u;
+    }
+    // Feature switches, the admin limit and billing are owned by the FunIntended backend, not the client.
     await saveClient(doc); return doc.client;
   }
-  if (col === 'users') return userRoutes(doc, method, id, body, admin);
+  if (col === 'users') return userRoutes(doc, method, id, body, admin, me?.id);
+
+  // ----- your own profile: photo, home address, password -----
+  if (col === 'me' && method === 'PUT') {
+    need(me, 'Not signed in');
+    if ('photoUrl' in body) {
+      const ph = String(body.photoUrl || '');
+      if (ph && !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(ph)) fail(400, 'Upload a JPEG, PNG or WebP picture');
+      if (ph.length > 400000) fail(400, 'That picture is too large. Try a smaller one.');
+      me.photoUrl = ph;
+    }
+    if ('address' in body) me.address = cleanAddress(body.address);
+    if (body.newPassword) {
+      if (String(body.newPassword).length < 8) fail(400, 'Choose a password with at least 8 characters');
+      if (!checkPassword(body.currentPassword || '', me.passwordHash)) fail(400, 'Your current password is not right');
+      me.passwordHash = hashPassword(body.newPassword);
+    }
+    for (const k of ['phone', 'pronouns', 'bio']) if (k in body) me[k] = String(body[k] || '').slice(0, k === 'bio' ? 500 : 60);
+    await saveClient(doc); return { ...strip(me), addressOnFile: addressOnFile(me) };
+  }
+
+  // ----- points: ledger, company bank, buying more points -----
+  if (col === 'ledger' && method === 'GET') {
+    const q = ctx.url.searchParams;
+    let list = admin ? doc.ledger : doc.ledger.filter((e) => e.userId === me?.id && e.account !== 'bank');
+    if (q.get('userId')) list = list.filter((e) => e.userId === q.get('userId'));
+    if (q.get('from')) list = list.filter((e) => e.at.slice(0, 10) >= q.get('from'));
+    if (q.get('to')) list = list.filter((e) => e.at.slice(0, 10) <= q.get('to'));
+    return list;
+  }
+  if (col === 'bank' && method === 'GET') { need(manager); return doc.client.bank; }
+  if (col === 'bank' && id === 'purchase' && method === 'POST') {
+    // NOTE: no card is charged yet. Payment processing is not connected; this records the purchase for billing.
+    need(admin, 'Only your company admin can buy points');
+    const n = Math.round(Number(body.points) || 0);
+    if (n < 100 || n > 1000000) fail(400, 'Buy between 100 and 1,000,000 points');
+    bankMove(doc, n, { kind: 'purchase', userId: me?.id, note: `${me?.name || 'FunIntended'} bought ${n.toLocaleString()} points (card on file)` });
+    (doc.client.purchases ||= []).push({ at: now(), points: n, by: me?.id || 'platform', status: 'to-bill' });
+    audit(p, me?.email || actor(session), 'points purchase', `${cid}: ${n}`); await setDoc('platform', p);
+    await saveClient(doc); return doc.client.bank;
+  }
+  if (col === 'addons' && method === 'POST') {
+    // A client asks to add a module they don't have yet (Fun & Games, The Fun Train, FunFluence).
+    need(admin, 'Ask your company admin to add services');
+    const mod = MODULES.find((m) => m.id === body.module) || fail(400, 'Unknown service');
+    (doc.client.addonRequests ||= []).push({ module: mod.id, at: now(), by: me?.id, note: String(body.note || '').slice(0, 500) });
+    audit(p, me?.email || actor(session), 'add-on requested', `${cid}: ${mod.name}`); await setDoc('platform', p);
+    if (mailConfigured() && process.env.FI_ADMIN_EMAIL) await sendMail({ to: process.env.FI_ADMIN_EMAIL, subject: `${doc.client.name} wants ${mod.name}`, text: `${me?.name} (${me?.email}) asked to add ${mod.name} for ${doc.client.name}.\n\n${body.note || ''}` });
+    await saveClient(doc); return { ok: true, requests: doc.client.addonRequests };
+  }
 
   // ----- employee actions -----
   if (col === 'recognize' && method === 'POST') {
     const to = doc.users.find((x) => x.id === body.toUserId) || fail(400, 'Choose who to recognize');
     if (to.id === me?.id) fail(400, "You can't recognize yourself");
-    const pts = Math.max(0, Math.min(Number(body.points || 0), doc.client.recognition.maxPerRecognition || 250));
-    to.points = (to.points || 0) + pts;
-    const post = { id: uid('p-'), type: 'recognition', authorId: me?.id, toUserId: to.id, value: body.value || '', points: pts, text: String(body.text || '').slice(0, 1000), likes: [], comments: [], createdAt: now() };
+    // Employees give shout-outs; managers and admins can add points (from their points to give / the company bank).
+    const max = doc.client.recognition.maxPerRecognition || 250;
+    const want = manager ? Math.max(0, Math.round(Number(body.points || 0))) : 0;
+    if (want > max) fail(400, `The most you can give in one recognition is ${max} points`);
+    const post = { id: uid('p-'), type: 'recognition', authorId: me?.id, toUserId: to.id, value: body.value || '', points: 0, text: String(body.text || '').slice(0, 1000), likes: [], comments: [], createdAt: now() };
+    post.points = awardPoints(doc, { fromUserId: me?.id, toUserId: to.id, points: want, kind: 'recognition', ref: post.id, note: `Recognized by ${me?.name || 'FunIntended'}${post.value ? ` · ${post.value}` : ''}` });
     doc.posts.push(post); await saveClient(doc); return post;
   }
   if (col === 'posts' && method === 'POST' && !id) {
@@ -412,23 +622,35 @@ async function clientDataRoutes({ method, body, session }, cid, col, id) {
       post.likes = post.likes.includes(me.id) ? post.likes.filter((x) => x !== me.id) : [...post.likes, me.id];
     } else if (body.action === 'comment') {
       post.comments.push({ userId: me.id, text: String(body.text || '').slice(0, 500), createdAt: now() });
+    } else if (body.action === 'add-points') {
+      // Managers and admins can add points to an earlier recognition.
+      need(manager, 'Only managers and admins can add points');
+      const target = post.toUserId || post.authorId;
+      const pts = awardPoints(doc, { fromUserId: me?.id, toUserId: target, points: body.points, kind: 'recognition', ref: post.id, note: `Extra points from ${me?.name || 'FunIntended'} on an earlier post` });
+      post.points = (post.points || 0) + pts;
+      (post.boosts ||= []).push({ by: me?.id, points: pts, at: now() });
     }
     await saveClient(doc); return post;
   }
   if (col === 'redeem' && method === 'POST') {
     if (!doc.client.features.rewardsShop) fail(403, 'The rewards shop is turned off');
-    const reward = catalogFor(p, doc, 'rewards').find((x) => x.id === body.rewardId) || fail(404, 'Reward not found');
-    if ((me.points || 0) < reward.cost) fail(400, 'Not enough points for this reward');
-    me.points -= reward.cost;
-    const order = { id: uid('o-'), userId: me.id, rewardId: reward.id, name: reward.name, cost: reward.cost, status: 'Processing', createdAt: now() };
+    const reward = catalogFor(p, doc, 'rewards').find((x) => x.id === body.rewardId) || fail(404, 'Item not found');
+    // We need somewhere to ship it before anyone can order.
+    if (!addressOnFile(me)) fail(400, 'ADDRESS_REQUIRED: Add your home address to your profile so we know where to ship your items.');
+    const order = { id: uid('o-'), userId: me.id, rewardId: reward.id, name: reward.name, cost: reward.cost, status: 'Processing', shipTo: me.address, createdAt: now() };
+    spendInStore(doc, me, reward.cost, reward.name, order.id);
     doc.orders.push(order); await saveClient(doc); return { order, points: me.points };
   }
   if (col === 'play' && method === 'POST') {
     const game = catalogFor(p, doc, 'games').find((x) => x.id === body.gameId) || fail(404, 'Game not found');
     const score = Math.max(0, Math.round(Number(body.score || 0)));
-    const points = Math.min(game.points || 100, Math.round(score / 5));
-    me.points = (me.points || 0) + points;
-    const r = { id: uid('r-'), userId: me.id, gameId: game.id, score, points, label: body.label || '', createdAt: now() };
+    // Completion reward: client.rewards.game points for reaching the minimum score, once per game per day.
+    const rw = doc.client.rewards;
+    const today = now().slice(0, 10);
+    const already = doc.results.some((x) => x.userId === me.id && x.gameId === game.id && x.points > 0 && x.createdAt.slice(0, 10) === today);
+    const r = { id: uid('r-'), userId: me.id, gameId: game.id, score, points: 0, label: body.label || '', createdAt: now() };
+    if (!already && score >= (rw.gameMinScore || 0)) r.points = payReward(doc, me.id, game.rewardPoints ?? rw.game, 'game', `Scored ${score} in ${game.name}`, r.id);
+    if (r.points) announce(doc, me, `scored ${score.toLocaleString()} in ${game.name} and earned ${r.points} points! 🎮`, r.points, 'game');
     doc.results.push(r); await saveClient(doc); return { result: r, points: me.points };
   }
   if (col === 'assignments' && id && method === 'PATCH') {
@@ -436,7 +658,16 @@ async function clientDataRoutes({ method, body, session }, cid, col, id) {
     need(manager || a.userId === me?.id);
     a.progress = Math.max(0, Math.min(100, Number(body.progress ?? a.progress)));
     a.status = a.progress >= 100 ? 'completed' : a.progress > 0 ? 'in_progress' : a.status;
-    if (a.status === 'completed' && !a.completedAt) a.completedAt = now().slice(0, 10);
+    if (a.status === 'completed' && !a.completedAt) {
+      a.completedAt = now().slice(0, 10);
+      // Completion reward, once per assignment.
+      const c = catalogFor(p, doc, 'courses').find((x) => x.id === a.courseId) || { name: 'a training' };
+      const who = doc.users.find((u) => u.id === a.userId);
+      if (who && !a.rewardPaid && !a.pointsAwarded) {
+        a.rewardPaid = payReward(doc, who.id, a.rewardPoints ?? c.rewardPoints ?? doc.client.rewards.training, 'training', `Completed ${c.name}`, a.id);
+        announce(doc, who, `completed ${c.name}${a.rewardPaid ? ` and earned ${a.rewardPaid} points` : ''}! 🎓`, a.rewardPaid, 'training');
+      }
+    }
     await saveClient(doc); return a;
   }
   if (col === 'mentorships' && id && method === 'PATCH') {
@@ -447,6 +678,18 @@ async function clientDataRoutes({ method, body, session }, cid, col, id) {
   }
   if (col === 'sessions' && id && method === 'PATCH') {
     const s = doc.sessions.find((x) => x.id === id) || fail(404, 'Session not found');
+    const m = s.mentorshipId && doc.mentorships.find((x) => x.id === s.mentorshipId);
+    if (body.status && !manager && !(m && [m.mentorId, m.menteeId].includes(me?.id))) fail(403, 'Only the mentor, mentee or a manager can change this session');
+    if (body.status === 'completed' && s.status !== 'completed' && m && !s.rewardPaid) {
+      // Mentorship reward: both people in a 1:1 session earn client.rewards.mentorship points.
+      s.rewardPaid = 0;
+      for (const uidv of [m.mentorId, m.menteeId]) {
+        const who = doc.users.find((u) => u.id === uidv);
+        const pts = who ? payReward(doc, who.id, doc.client.rewards.mentorship, 'mentorship', `Mentorship session: ${s.title}`, s.id) : 0;
+        s.rewardPaid += pts;
+        if (pts) announce(doc, who, `completed a mentorship session and earned ${pts} points! 🤝`, pts, 'mentorship');
+      }
+    }
     if (body.status) s.status = body.status;
     if (body.date) s.date = body.date;
     if (body.time) s.time = body.time;
@@ -477,6 +720,20 @@ async function clientDataRoutes({ method, body, session }, cid, col, id) {
     if (method === 'POST') { const item = { id: uid(col[0] + '-'), createdAt: now(), ...body }; list.push(item); await saveClient(doc); return item; }
     const i = list.findIndex((x) => x.id === id);
     if (i < 0) fail(404, 'Not found');
+    if (col === 'orders' && (method === 'PUT' || method === 'PATCH')) {
+      // Only the status changes. Cancelling refunds the employee and takes the 85% back out of the bank.
+      const o = list[i];
+      const st = String(body.status || o.status);
+      if (st === 'Cancelled' && o.status !== 'Cancelled' && !o.refunded) {
+        const buyer = doc.users.find((u) => u.id === o.userId);
+        const back = Math.floor(o.cost * STORE_RETURN);
+        if (back) bankMove(doc, -back, { kind: 'store-return', userId: o.userId, note: `Order cancelled: ${o.name}`, ref: o.id });
+        if (buyer) { buyer.points = (buyer.points || 0) + o.cost; addLedger(doc, { account: 'personal', userId: buyer.id, amount: o.cost, kind: 'store-refund', fromId: me?.id, note: `Refund for cancelled order: ${o.name}`, ref: o.id, balanceAfter: buyer.points }); }
+        o.refunded = true;
+      } else if (o.status === 'Cancelled' && st !== 'Cancelled') fail(400, 'A cancelled order cannot be reopened. Ask the employee to order again.');
+      o.status = st; o.updatedAt = now();
+      await saveClient(doc); return o;
+    }
     if (method === 'PUT' || method === 'PATCH') { list[i] = { ...list[i], ...body, id }; await saveClient(doc); return list[i]; }
     if (method === 'DELETE') { list.splice(i, 1); await saveClient(doc); return { ok: true }; }
   }

@@ -142,6 +142,8 @@ async function clientDetail(id, tab = 'overview') {
     body = `<form class="card" data-form="branding" data-id="${c.id}"><div class="form-grid">${field('Company display name', input('companyName', b.companyName))}${field('Logo URL', input('logoUrl', b.logoUrl, 'placeholder="https://…/logo.png"'), 'Shown on the employee home page sidebar.')}
       ${field('Primary (button) color', input('primaryColor', b.primaryColor, 'type="color"'))}${field('Accent (navigation) color', input('accentColor', b.accentColor, 'type="color"'))}</div>
       <h3 class="mt mb">Recognition</h3><div class="form-grid">${field('Company values (comma separated)', input('values', (c.recognition.values || []).join(', ')))}${field('Max points per recognition', input('maxPerRecognition', c.recognition.maxPerRecognition, 'type="number" min="0"'))}${field('Monthly allowance per person', input('monthlyAllowance', c.recognition.monthlyAllowance, 'type="number" min="0"'), 'Placeholder: not enforced yet.')}</div>
+      <h3 class="mt mb">Plan</h3><div class="form-grid">${field('Admins allowed', input('adminLimit', c.adminLimit || 1, 'type="number" min="1"'), 'Everyone else is an employee or manager.')}${field('Points bought on the 1st of each month', input('monthlyPoints', c.bank?.monthlyPoints || 0, 'type="number" min="0" step="500"'), `Bank now: ${fmt(c.bank?.balance || 0)} points`)}${field('Rewards marketplace link', input('marketplaceUrl', c.marketplaceUrl || '', 'placeholder="https://…"'))}</div>
+      ${(c.addonRequests || []).length ? `<p class="mt"><b>Add-on requests:</b> ${c.addonRequests.map((r) => `${esc(r.module)} (${fmtDate(r.at)})`).join(', ')}</p>` : ''}
       <button class="btn primary">Save branding</button></form>`;
   } else if (tab === 'content') {
     const pages = await api('/platform/pages');
@@ -172,9 +174,10 @@ const roleLabel = (r) => ({ client_admin: 'Client admin', manager: 'Manager', em
 function userForm(u = {}) {
   return `<div class="form-grid">${field('Name', input('name', u.name, 'required'))}${field('Email', input('email', u.email, 'type="email" required'))}
   ${field('Role', select('role', [['employee', 'Employee'], ['manager', 'Manager'], ['client_admin', 'Client admin']], u.role || 'employee'))}${field('Job title', input('title', u.title))}
-  ${field('Department', input('department', u.department))}${field('Points', input('points', u.points ?? 0, 'type="number"'))}
-  ${field('Birthday', input('birthday', u.birthday, 'type="date"'))}${field('Hire date', input('hireDate', u.hireDate, 'type="date"'))}</div>
-  ${field(u.id ? 'New password' : 'Password', input('password', '', `placeholder="${u.id ? 'Leave blank to keep' : 'Leave blank to generate'}"`))}
+  ${field('Department', input('department', u.department))}
+  ${field('Birthdate', input('birthday', u.birthday, 'type="date" required'))}${field('Hire date', input('hireDate', u.hireDate, 'type="date" required'))}</div>
+  ${u.id ? `<p class="muted" style="font-size:13px">Points: ${fmt(u.points)} personal${u.allowance ? `, ${fmt(u.allowance)} to give` : ''}. Points can't be edited; they only change through awards and spending.</p>` : ''}
+  ${field(u.id ? 'New password' : 'Password', input('password', '', `placeholder="${u.id ? 'Leave blank to keep' : 'Leave blank to email them a link to choose their own'}"`))}
   ${u.id ? toggle('active', u.active !== false, 'Active (can sign in)') : ''}`;
 }
 
@@ -256,12 +259,12 @@ root.addEventListener('click', async (e) => {
       return modal({ title: 'Site URLs', body: field('Management site URL', input('adminUrl', c.sites.adminUrl)) + field('Employee site URL', input('employeeUrl', c.sites.employeeUrl)), onSubmit: async (v) => { await api(`/clients/${id}`, { method: 'PUT', body: { sites: v } }); toast('Saved'); rerender(); } });
     }
     if (act === 'netlify') { el.disabled = true; const r = await api(`/clients/${id}/provision-sites`, { method: 'POST' }); toast(r.manual ? r.message : 'Netlify sites created'); return rerender(); }
-    if (act === 'add-user') return modal({ title: 'Add user', wide: true, body: userForm(), onSubmit: async (v) => { const r = await api(`/clients/${id}/users`, { method: 'POST', body: v }); modal({ title: 'User added', hideSubmit: true, cancelLabel: 'Done', body: `<p>Share these sign-in details:</p><pre class="mono mt">Email:    ${esc(r.user.email)}\nPassword: ${esc(r.password)}</pre>` }); rerender(); } });
+    if (act === 'add-user') return modal({ title: 'Add user', wide: true, body: userForm(), onSubmit: async (v) => { const r = await api(`/clients/${id}/users`, { method: 'POST', body: v }); modal({ title: 'User added', hideSubmit: true, cancelLabel: 'Done', body: r.invite ? (r.invite.sent ? `<p>We emailed ${esc(r.user.email)} a link to choose their password.</p>` : `<p>Email isn't set up yet. Send them this link to choose their password (works 7 days):</p><input class="input mono mt" readonly value="${esc(r.invite.url)}" onclick="this.select()">`) : `<p>Added with the password you set. Sign-in email: <b>${esc(r.user.email)}</b></p>` }); rerender(); } });
     if (act === 'edit-user') {
       const users = await api(`/clients/${id}/users`); const u = users.find((x) => x.id === el.dataset.user);
       return modal({ title: `Edit ${esc(u.name)}`, wide: true, body: userForm(u) + `<button type="button" class="btn danger mt" data-del-user>Delete user</button>`,
         onSubmit: async (v) => { if (!v.password) delete v.password; await api(`/clients/${id}/users/${u.id}`, { method: 'PUT', body: v }); toast('Saved'); rerender(); } })
-        .el.querySelector('[data-del-user]').addEventListener('click', async (ev) => { if (!confirmTwice(ev.target)) return; await api(`/clients/${id}/users/${u.id}`, { method: 'DELETE' }); document.querySelector('.fi-modal-bg')?.remove(); toast('User deleted'); rerender(); });
+        .el.querySelector('[data-del-user]').addEventListener('click', async (ev) => { if (!confirmTwice(ev.target)) return; if (u.active !== false) await api(`/clients/${id}/users/${u.id}`, { method: 'PUT', body: { active: false } }); await api(`/clients/${id}/users/${u.id}`, { method: 'DELETE' }); document.querySelector('.fi-modal-bg')?.remove(); toast('User deleted'); rerender(); });
     }
     if (act === 'status') { await api(`/clients/${id}`, { method: 'PUT', body: { status: el.dataset.status } }); toast('Status updated'); return rerender(); }
     if (act === 'delete-client') return modal({ title: 'Delete client?', submitLabel: 'Delete permanently', body: `<p>This permanently deletes <b>${esc(id)}</b> and all of their users and activity. Type the client ID to confirm.</p>${field('Client ID', input('confirm', '', 'required'))}`,
@@ -289,7 +292,7 @@ root.addEventListener('submit', async (e) => {
   const v = formValues(form); const id = form.dataset.id;
   try {
     if (form.dataset.form === 'features') await api(`/clients/${id}`, { method: 'PUT', body: { features: v } });
-    if (form.dataset.form === 'branding') await api(`/clients/${id}`, { method: 'PUT', body: { branding: { companyName: v.companyName, logoUrl: v.logoUrl, primaryColor: v.primaryColor, accentColor: v.accentColor }, recognition: { values: v.values.split(',').map((s) => s.trim()).filter(Boolean), maxPerRecognition: Number(v.maxPerRecognition), monthlyAllowance: Number(v.monthlyAllowance) } } });
+    if (form.dataset.form === 'branding') await api(`/clients/${id}`, { method: 'PUT', body: { branding: { companyName: v.companyName, logoUrl: v.logoUrl, primaryColor: v.primaryColor, accentColor: v.accentColor }, recognition: { values: v.values.split(',').map((s) => s.trim()).filter(Boolean), maxPerRecognition: Number(v.maxPerRecognition), monthlyAllowance: Number(v.monthlyAllowance) }, adminLimit: Number(v.adminLimit) || 1, bank: { monthlyPoints: Number(v.monthlyPoints) || 0 }, marketplaceUrl: v.marketplaceUrl } });
     if (form.dataset.form === 'overrides') { const o = nestForm(v); for (const p of Object.values(o)) for (const k of Object.keys(p)) if (!p[k]) delete p[k]; await api(`/clients/${id}`, { method: 'PUT', body: { pageOverrides: o } }); }
     if (form.dataset.form === 'hidden') {
       const all = await Promise.all(['games', 'courses', 'rewards'].map((k) => api(`/platform/${k}`)));
