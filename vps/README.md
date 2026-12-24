@@ -22,3 +22,17 @@ US4 super admins can manage Fun Intended from **US4 Site Admin → Manage → Fu
   addresses separated by commas, including `https://us4-app-admin.us4atx.com`.
 
 Check it: `https://us4-app-funbackend.us4atx.com/api/health` shows `"us4SignIn": true`.
+
+## Fun Intended Admin and subscriptions
+
+The admin screens live at `https://us4-app-fun.us4atx.com` under **Fun Intended Admin** (repo `us4appsuite`). They use the
+US4 sign-in above, so if `FI_ALLOWED_ORIGIN` is set it must include that address too.
+
+- `FI_RESEND_API_KEY`, `FI_MAIL_FROM` – welcome emails, trial reminders and payment links. Without them nothing is emailed.
+- `FI_SECRET` – also encrypts the saved Stripe keys. If it changes, save the Stripe keys again.
+- `FI_ADMIN_REDIRECT=1` – send the old panel's address to Fun Intended Admin (`/?classic=1` still opens the old panel).
+  `FI_ADMIN_URL` changes where it goes.
+- Stripe's webhook address is `https://us4-app-funbackend.us4atx.com/api/stripe/webhook`.
+- `server.mjs` checks trials every hour: a reminder 3 days before the end, then the client's sites pause.
+
+Tests: `npm test`.
