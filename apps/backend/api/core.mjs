@@ -2,16 +2,19 @@
 //   - the Backend/Administration panel (platform admins)
 //   - each client's Management site (client admins and managers)
 //   - each client's Employee site (employees)
-// It runs as a Netlify Function on the backend site and, locally, inside scripts/dev.mjs.
+// On the VPS it runs inside vps/server.mjs (us4-app-funbackend.us4atx.com/api); locally, inside scripts/dev.mjs.
 import crypto from 'node:crypto';
 import { getDoc, setDoc, deleteDoc } from './store.mjs';
 import { platformSeed, newClientDoc, demoData, MODULES, SUB_FEATURES } from './seed.mjs';
-import { provisionNetlifySites, netlifyConfigured } from './netlify.mjs';
 import { hubRoutes, mediaGet, seedHubDemo } from './hub.mjs';
 import { ensurePoints, applyMonthly, awardPoints, payReward, allocate, spendInStore, returnToBank, bankMove, addLedger, LOW_BANK, STORE_RETURN } from './points.mjs';
 import { mailConfigured, sendMail, buttonEmail } from './mail.mjs';
 import { trainRoutes, trainPlatformRoutes, ensureTrainLibrary, courseSummary } from './train.mjs';
 import { gamesRoutes } from './games.mjs';
+import { subsRoutes, stripeWebhook, sweep, clientStatusChanged, canDeleteClient, clientDeleted } from './subscriptions.mjs';
+import { listReleases, releaseAppDir } from './releases.mjs';
+import { VERSION } from './version.mjs';
+import { provisionHosting, removeHosting, hostingStatus, hostingInfo, defaultSites, migrateLegacySites, apiBase } from './hosting.mjs';
 
 const SECRET = () => process.env.FI_SECRET || 'dev-secret-change-me';
 const CLIENT_COLLECTIONS = ['users', 'posts', 'orders', 'assignments', 'mentorships', 'sessions', 'results', 'events', 'games', 'courses', 'rewards'];
@@ -78,14 +81,14 @@ async function loadPlatform() {
       passwordHash: hashPassword(process.env.FI_ADMIN_PASSWORD || 'changeme'), createdAt: now(),
     });
     // First run: create the demo client and the first beta client so the
-    // pre-planned Netlify sites have something to connect to.
+    // sites already set up on the VPS have something to connect to.
     const demoPw = hashPassword('demo1234');
     const demo = demoData(newClientDoc({ id: 'demo', name: 'Acme Corp', plan: 'demo',
-      sites: { adminUrl: 'https://fidemoadmin.netlify.app', employeeUrl: 'https://fidemoemployee.netlify.app' } }), demoPw);
+      sites: { adminUrl: 'https://us4-site-fun-demo1m.us4atx.com', employeeUrl: 'https://us4-site-fun-demo1e.us4atx.com' } }), demoPw);
     seedHubDemo(demo);
     demo.users.push({ id: 'u-admin', name: 'Acme Admin', email: 'admin@acme.demo', role: 'client_admin', title: 'HR Director', department: 'People', points: 0, passwordHash: demoPw, active: true, createdAt: now() });
     const beta = newClientDoc({ id: 'beta1', name: 'Beta Client 1', plan: 'beta',
-      sites: { adminUrl: 'https://fibetaadmin1.netlify.app', employeeUrl: 'https://fiemployeebeta1.netlify.app' } });
+      sites: { adminUrl: 'https://us4-site-fun-beta1m.us4atx.com', employeeUrl: 'https://us4-site-fun-beta1e.us4atx.com' } });
     beta.users.push({ id: uid('u-'), name: 'Beta Admin', email: 'admin@beta1.client', role: 'client_admin', title: 'Administrator', department: '', points: 0, passwordHash: demoPw, active: true, createdAt: now() });
     for (const c of [demo, beta]) {
       await setDoc(`client/${c.client.id}`, c);
@@ -94,9 +97,11 @@ async function loadPlatform() {
     await setDoc('platform', p);
   }
   if (ensureTrainLibrary(p)) await setDoc('platform', p); // The Fun Train: add new preloaded courses
+  // One-time move of old Netlify site addresses to the VPS ones.
+  if (p.clients.some((c) => migrateLegacySites(c))) await setDoc('platform', p);
   return p;
 }
-const indexEntry = (c) => ({ id: c.id, name: c.name, status: c.status, plan: c.plan, createdAt: c.createdAt, sites: c.sites });
+const indexEntry = (c) => ({ id: c.id, name: c.name, status: c.status, plan: c.plan, createdAt: c.createdAt, sites: c.sites, versions: c.versions || {} });
 
 async function loadClient(id) {
   const c = await getDoc(`client/${id}`);
@@ -104,7 +109,26 @@ async function loadClient(id) {
   // Points bank + ledger for clients created before they existed, and the automatic purchase on the 1st.
   const a = ensurePoints(c), b = applyMonthly(c);
   if (a || b) await setDoc(`client/${id}`, c);
+  if (migrateLegacySites(c.client)) await setDoc(`client/${id}`, c);
   return c;
+}
+
+// Which client site a hostname belongs to (used by vps/server.mjs to serve newly provisioned sites).
+let siteCache = { at: 0, map: new Map() };
+export async function resolveSiteHost(host) {
+  if (Date.now() - siteCache.at > 15000) {
+    const p = await loadPlatform();
+    const map = new Map();
+    const h = (u) => { try { return new URL(u).hostname.toLowerCase(); } catch { return ''; } };
+    await syncReleases(p);
+    for (const c of p.clients) {
+      if (c.sites?.adminUrl) map.set(h(c.sites.adminUrl), { app: 'client-admin', clientId: c.id, version: c.versions?.admin || null });
+      if (c.sites?.employeeUrl) map.set(h(c.sites.employeeUrl), { app: 'client-employee', clientId: c.id, version: c.versions?.employee || null });
+    }
+    map.delete('');
+    siteCache = { at: Date.now(), map };
+  }
+  return siteCache.map.get(host) || null;
 }
 const saveClient = (doc) => setDoc(`client/${doc.client.id}`, doc);
 
@@ -144,10 +168,12 @@ export async function handle(req) {
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: corsHeaders(origin) });
   try {
     const url = new URL(req.url);
-    const parts = url.pathname.replace(/^\/(\.netlify\/functions\/api|api)\/?/, '').split('/').filter(Boolean);
+    const parts = url.pathname.replace(/^\/api\/?/, '').split('/').filter(Boolean);
     const session = verify((req.headers.get('authorization') || '').replace(/^Bearer /, ''));
-    const body = ['POST', 'PUT', 'PATCH'].includes(req.method) ? await req.json().catch(() => ({})) : {};
-    const ctx = { req, url, parts, session, body, method: req.method };
+    const raw = ['POST', 'PUT', 'PATCH'].includes(req.method) ? await req.text() : '';
+    let body = {};
+    try { body = JSON.parse(raw) || {}; } catch { /* no JSON body */ }
+    const ctx = { req, raw, url, parts, session, body, method: req.method };
     const result = await route(ctx);
     return result instanceof Response ? result : json(result ?? { ok: true }, 200, origin);
   } catch (e) {
@@ -161,7 +187,10 @@ async function route(ctx) {
   const [a, b, c, d] = parts;
 
   if (a === 'media' && b && c && method === 'GET') return mediaGet(b, c); // public: images in posts
-  if (a === 'health') return { ok: true, time: now(), netlifyProvisioning: netlifyConfigured(), us4SignIn: !!us4Base() };
+  if (a === 'health') return { ok: true, time: now(), hosting: await hostingInfo(), us4SignIn: !!us4Base() };
+
+  // Stripe tells us about payments here (checked by its signature).
+  if (a === 'stripe' && b === 'webhook' && method === 'POST') return stripeWebhook(ctx.raw, ctx.req.headers.get('stripe-signature'), subsHelpers('Stripe'));
 
   // --- auth ---
   if (a === 'auth' && b === 'login' && method === 'POST') return login(body);
@@ -182,7 +211,7 @@ async function route(ctx) {
     const p = await loadPlatform();
     const doc = await loadClient(b);
     const cl = doc.client;
-    if (cl.status !== 'active') fail(403, 'This site is not active');
+    if (cl.status !== 'active') fail(403, PAUSED);
     return { id: cl.id, name: cl.name, branding: cl.branding, features: cl.features, modules: MODULES, pages: pagesFor(p, doc), recognition: cl.recognition, sites: cl.sites, mailEnabled: mailConfigured() };
   }
 
@@ -191,6 +220,7 @@ async function route(ctx) {
   if (a === 'clients') { need(isPlatform(session)); return clientRoutes(ctx); }
 
   // --- client-scoped data (/api/c/:clientId/...) ---
+  if (a === 'c' && b && !isPlatform(session)) need(await clientOn(b), PAUSED); // people already signed in stop too
   if (a === 'c' && b && c === 'fg') return gamesRoutes(ctx, b); // Fun & Games (games.mjs checks sign-in itself)
   if (a === 'c' && b) { need(isMember(session, b), 'Sign in to this client first'); return clientDataRoutes(ctx, b, c, d); }
 
@@ -207,6 +237,7 @@ async function login({ email, password, clientId }) {
   }
   await loadPlatform();
   const doc = await loadClient(clientId);
+  need(doc.client.status === 'active', PAUSED);
   const u = doc.users.find((x) => x.email === email && x.active !== false);
   if (u && !u.passwordHash) fail(401, 'Your account is waiting for you to choose a password. Use the link in your welcome email, or ask your admin to resend it.');
   if (!u || !checkPassword(password, u.passwordHash)) fail(401, 'Wrong email or password');
@@ -246,13 +277,13 @@ async function findInvite(clientId, token) {
 }
 async function inviteInfo(clientId, token) {
   const { doc, u } = await findInvite(clientId, token);
-  return { name: u.name, email: u.email, company: doc.client.branding?.companyName || doc.client.name, reset: !!u.passwordHash };
+  return { name: u.name, email: u.email, company: doc.client.branding?.companyName || doc.client.name, reset: !!u.passwordHash && !u.tempPassword };
 }
 async function acceptInvite({ clientId, token, password }) {
   if (String(password || '').length < 8) fail(400, 'Choose a password with at least 8 characters');
   const { doc, u } = await findInvite(clientId, token);
   u.passwordHash = hashPassword(password);
-  delete u.invite;
+  delete u.invite; delete u.tempPassword;
   u.activatedAt ||= now();
   await saveClient(doc);
   return { token: sign({ role: u.role, userId: u.id, clientId }), user: strip(u), role: u.role };
@@ -308,9 +339,11 @@ async function platformRoutes({ parts, method, body, session }) {
       clients.push({ ...entry, users: doc.users.length, posts: doc.posts.length, orders: doc.orders.length,
         pointsAwarded: doc.posts.reduce((s, x) => s + (x.points || 0), 0) });
     }
-    return { clients, catalogs: Object.fromEntries(CATALOGS.map((k) => [k, p.catalogs[k].length])), admins: p.admins.length, audit: p.audit.slice(0, 20), netlifyProvisioning: netlifyConfigured() };
+    return { clients, catalogs: Object.fromEntries(CATALOGS.map((k) => [k, p.catalogs[k].length])), admins: p.admins.length, audit: p.audit.slice(0, 20), hosting: await hostingInfo() };
   }
+  if (section === 'subs') return subsRoutes({ method, body }, parts.slice(2), { ...subsHelpers(actor(session)), autoHosting: (await hostingInfo()).autoProvisioning }); // trials and subscriptions
   if (section === 'train') return trainPlatformRoutes({ method, body, p, getDoc, savePlatform: save }, parts.slice(2)); // The Fun Train library
+  if (section === 'releases') return releaseRoutes(p, { method, body, session, id });
   if (section === 'features') {
     if (method === 'GET') return { modules: MODULES, subFeatures: SUB_FEATURES };
   }
@@ -348,6 +381,83 @@ async function platformRoutes({ parts, method, body, session }) {
   fail(404, 'Unknown platform endpoint');
 }
 
+// Provision a new client: client record + first admin + the two sites.
+async function createClient(p, body, who) {
+  const name = String(body.name || '').trim() || fail(400, 'Client name is required');
+  const cid = slugify(body.id || name);
+  if (!cid) fail(400, 'Client id is required');
+  if (p.clients.some((x) => x.id === cid)) fail(409, `A client with id "${cid}" already exists`);
+  const std = defaultSites(cid);
+  // e.g. id "demo1" would get the address the original demo client already uses
+  const taken = p.clients.find((x) => [x.sites?.adminUrl, x.sites?.employeeUrl].some((u) => u && [std.adminUrl, std.employeeUrl].includes(u)));
+  if (taken) fail(409, `The address for "${cid}" is already used by ${taken.name}. Pick another id.`);
+  const doc = newClientDoc({ id: cid, name, plan: body.plan || 'standard', features: body.features, branding: body.branding,
+    sites: { adminUrl: body.adminUrl || std.adminUrl, employeeUrl: body.employeeUrl || std.employeeUrl } });
+  const password = body.adminPassword || tempPassword();
+  const adminEmail = String(body.adminEmail || `admin@${cid}.client`).toLowerCase();
+  doc.users.push({ id: uid('u-'), name: body.adminName || 'Client Admin', email: adminEmail, role: 'client_admin', title: 'Administrator', department: '', points: 0, passwordHash: hashPassword(password), tempPassword: true, active: true, createdAt: now() });
+  if (body.seedDemo) demoData(doc, hashPassword(password));
+  const latest = (await listReleases())[0];
+  if (latest) doc.client.versions = { admin: latest.id, employee: latest.id }; // new clients start on the latest release
+  await saveClient(doc);
+  p.clients.push(indexEntry(doc.client));
+  audit(p, who, 'provision client', cid);
+  await setDoc('platform', p);
+  statusCache.at = 0;
+  // New clients get their two sites on the VPS automatically (unless turned off in the form).
+  let hosting = null;
+  if (body.autoHosting !== false) {
+    const r = await provisionHosting(doc.client).catch((e) => ({ hosting: { state: 'error', message: e.message } }));
+    hosting = r.hosting;
+    if (r.sites) {
+      doc.client.sites = { ...doc.client.sites, ...r.sites };
+      doc.client.hosting = { provider: 'vps', requestedAt: hosting?.requestedAt || now() };
+      await saveClient(doc);
+      Object.assign(p.clients.find((x) => x.id === cid), indexEntry(doc.client));
+      await setDoc('platform', p);
+      siteCache.at = 0;
+    }
+  }
+  return { client: doc.client, credentials: { email: adminEmail, password }, sites: siteInfo(doc.client), hosting };
+}
+
+// What subscriptions.mjs needs from here.
+function subsHelpers(who) {
+  const edit = async (id, change, what) => {
+    const p = await loadPlatform(), doc = await loadClient(id);
+    change(doc.client);
+    await saveClient(doc);
+    Object.assign(p.clients.find((x) => x.id === id), indexEntry(doc.client));
+    audit(p, who, what, id);
+    await setDoc('platform', p);
+    siteCache.at = 0; statusCache.at = 0;
+  };
+  return {
+    who,
+    createClient: async (body) => createClient(await loadPlatform(), body, who),
+    setClientStatus: (id, status) => edit(id, (c) => { c.status = status; }, status === 'active' ? 'turn client on' : 'pause client'),
+    setClientPlan: (id, plan) => (plan ? edit(id, (c) => { c.plan = plan; }, 'change plan') : null),
+    loadClients: async () => (await Promise.all((await loadPlatform()).clients.map((c) => getDoc(`client/${c.id}`)))).filter(Boolean),
+    // A fresh "choose your password" link for the client's admin. Their current password keeps working until they use it.
+    inviteAdmin: async (id) => {
+      const doc = await loadClient(id);
+      const u = doc.users.find((x) => x.role === 'client_admin' && x.active !== false) || fail(400, 'This client has no admin');
+      const token = newInvite(u);
+      await saveClient(doc);
+      return { name: u.name, email: u.email, url: inviteUrl(doc, token) };
+    },
+  };
+}
+// Hourly on the VPS (vps/server.mjs): end trials that ran out and send reminder emails.
+export const sweepSubscriptions = () => sweep(subsHelpers('system'));
+
+const PAUSED = 'This site is paused right now. Please contact Fun Intended to turn it back on.';
+let statusCache = { at: 0, on: new Set() };
+async function clientOn(id) {
+  if (Date.now() - statusCache.at > 10000) statusCache = { at: Date.now(), on: new Set((await loadPlatform()).clients.filter((c) => c.status === 'active').map((c) => c.id)) };
+  return statusCache.on.has(id);
+}
+
 // ---------- /api/clients/... (platform admins provisioning clients) ----------
 async function clientRoutes({ parts, method, body, session }) {
   const [, id, sub, subId] = parts;
@@ -355,38 +465,14 @@ async function clientRoutes({ parts, method, body, session }) {
 
   if (!id && method === 'GET') return p.clients;
 
-  if (!id && method === 'POST') {
-    // Provision a new client: client record + first admin + the two sites.
-    const name = String(body.name || '').trim() || fail(400, 'Client name is required');
-    const cid = slugify(body.id || name);
-    if (!cid) fail(400, 'Client id is required');
-    if (p.clients.some((x) => x.id === cid)) fail(409, `A client with id "${cid}" already exists`);
-    const doc = newClientDoc({ id: cid, name, plan: body.plan || 'standard', features: body.features, branding: body.branding,
-      sites: { adminUrl: body.adminUrl || '', employeeUrl: body.employeeUrl || '' } });
-    const password = body.adminPassword || tempPassword();
-    const adminEmail = String(body.adminEmail || `admin@${cid}.client`).toLowerCase();
-    doc.users.push({ id: uid('u-'), name: body.adminName || 'Client Admin', email: adminEmail, role: 'client_admin', title: 'Administrator', department: '', points: 0, passwordHash: hashPassword(password), active: true, createdAt: now() });
-    if (body.seedDemo) demoData(doc, hashPassword(password));
-    await saveClient(doc);
-    p.clients.push(indexEntry(doc.client));
-    audit(p, actor(session), 'provision client', cid);
-    await setDoc('platform', p);
-    let netlify = null;
-    if (body.createNetlifySites) netlify = await provisionNetlifySites(doc.client).catch((e) => ({ error: e.message }));
-    if (netlify?.sites) {
-      doc.client.sites = { ...doc.client.sites, ...netlify.sites };
-      await saveClient(doc);
-      Object.assign(p.clients.find((x) => x.id === cid), indexEntry(doc.client));
-      await setDoc('platform', p);
-    }
-    return { client: doc.client, credentials: { email: adminEmail, password }, deploy: deployInstructions(doc.client), netlify };
-  }
+  if (!id && method === 'POST') return createClient(p, body, actor(session));
 
   const doc = await loadClient(id);
 
   if (!sub) {
-    if (method === 'GET') return { ...doc.client, counts: Object.fromEntries(CLIENT_COLLECTIONS.map((k) => [k, (doc[k] || []).length])), deploy: deployInstructions(doc.client) };
+    if (method === 'GET') return { ...doc.client, counts: Object.fromEntries(CLIENT_COLLECTIONS.map((k) => [k, (doc[k] || []).length])), siteInfo: siteInfo(doc.client), hostingStatus: await hostingStatus(id).catch(() => null) };
     if (method === 'PUT') {
+      const wasStatus = doc.client.status;
       const allowed = ['name', 'plan', 'status', 'features', 'branding', 'sites', 'pageOverrides', 'hidden', 'recognition'];
       for (const k of [...allowed, 'adminLimit', 'marketplaceUrl', 'rewards']) if (k in body) doc.client[k] = body[k] && typeof body[k] === 'object' && !Array.isArray(body[k]) ? { ...doc.client[k], ...body[k] } : body[k];
       if (body.adminLimit != null) doc.client.adminLimit = Math.max(1, Math.round(Number(body.adminLimit) || 1));
@@ -396,31 +482,162 @@ async function clientRoutes({ parts, method, body, session }) {
       Object.assign(p.clients.find((x) => x.id === id), indexEntry(doc.client));
       audit(p, actor(session), 'update client', id);
       await setDoc('platform', p);
+      siteCache.at = 0; statusCache.at = 0;
+      if (doc.client.status !== wasStatus) await clientStatusChanged(id, doc.client.status, actor(session));
       return doc.client;
     }
     if (method === 'DELETE') {
+      await canDeleteClient(id);
       await deleteDoc(`client/${id}`);
       p.clients = p.clients.filter((x) => x.id !== id);
       audit(p, actor(session), 'delete client', id);
       await setDoc('platform', p);
+      siteCache.at = 0; statusCache.at = 0;
+      // Take the client's sites off the VPS too.
+      await removeHosting(id).catch((e) => console.error('remove hosting', id, e));
+      await clientDeleted(id, doc.client.name, actor(session));
       return { ok: true };
     }
   }
-  if (sub === 'provision-sites' && method === 'POST') {
-    const r = await provisionNetlifySites(doc.client);
-    if (r.sites) { doc.client.sites = { ...doc.client.sites, ...r.sites }; await saveClient(doc); }
+  if (sub === 'hosting' && method === 'POST') {
+    // (Re)run hosting setup on the VPS for this client's two sites.
+    const r = await provisionHosting(doc.client);
+    doc.client.sites = { ...doc.client.sites, ...r.sites };
+    doc.client.hosting = { provider: 'vps', requestedAt: r.hosting?.requestedAt || now() };
+    await saveClient(doc);
+    Object.assign(p.clients.find((x) => x.id === id), indexEntry(doc.client));
+    audit(p, actor(session), 'set up hosting', id);
+    await setDoc('platform', p);
+    siteCache.at = 0;
     return r;
   }
+  if (sub === 'hosting' && method === 'GET') return (await hostingStatus(id)) || { state: 'none' };
   if (sub === 'users') return userRoutes(doc, method, subId, body, true, null);
   fail(404, 'Unknown client endpoint');
 }
 
-function deployInstructions(cl) {
-  const api = process.env.URL ? `${process.env.URL}/api` : 'https://fibackend.netlify.app/api';
+// Where a client's two sites live and what they are configured with.
+function siteInfo(cl) {
+  const api = apiBase();
   return {
-    admin: { url: cl.sites.adminUrl, baseDirectory: 'apps/client-admin', env: { FI_API_BASE: api, FI_CLIENT_ID: cl.id } },
-    employee: { url: cl.sites.employeeUrl, baseDirectory: 'apps/client-employee', env: { FI_API_BASE: api, FI_CLIENT_ID: cl.id } },
+    admin: { url: cl.sites.adminUrl, app: 'client-admin', config: { apiBase: api, clientId: cl.id } },
+    employee: { url: cl.sites.employeeUrl, app: 'client-employee', config: { apiBase: api, clientId: cl.id } },
   };
+}
+
+// ---------- releases + site-by-site rollout (/api/platform/releases/...) ----------
+const KINDS = { admin: 'client-admin', employee: 'client-employee' };
+const KIND_NAME = { admin: 'Management', employee: 'Employee' };
+const siteKey = (s) => `${s.clientId}:${s.kind}`;
+
+// Make sure every client site is pinned to a release. Sites without one (older clients, or the first
+// time releases exist) are pinned to the newest release that was already known, so a freshly deployed
+// version never reaches a site until it is rolled out.
+async function syncReleases(p) {
+  const releases = await listReleases();
+  if (!releases.length) return releases;
+  const known = new Set(p.knownReleases || []);
+  const baseline = releases.find((r) => known.has(r.id)) || releases[releases.length - 1];
+  let changed = false;
+  for (const entry of p.clients) {
+    const v = entry.versions || {};
+    if (v.admin && v.employee) continue;
+    const doc = await getDoc(`client/${entry.id}`);
+    if (!doc) continue;
+    doc.client.versions = { admin: v.admin || baseline.id, employee: v.employee || baseline.id };
+    await setDoc(`client/${entry.id}`, doc);
+    entry.versions = doc.client.versions;
+    changed = true;
+  }
+  const ids = releases.map((r) => r.id);
+  if (ids.some((id) => !known.has(id))) {
+    for (const r of releases.filter((x) => !known.has(x.id))) relLog(p, 'system', `Release ${r.id} available`, r.notes || '');
+    p.knownReleases = ids; changed = true;
+  }
+  if (changed) await setDoc('platform', p);
+  return releases;
+}
+function relLog(p, who, action, detail = '') {
+  p.releaseLog = [{ at: now(), who, action, detail }, ...(p.releaseLog || [])].slice(0, 200);
+}
+function allSites(p) {
+  const rank = (c) => (c.plan === 'demo' ? 0 : c.plan === 'beta' ? 1 : 2); // demo first, then beta, then everyone else
+  return [...p.clients].sort((a, b) => rank(a) - rank(b) || String(a.createdAt).localeCompare(String(b.createdAt)))
+    .flatMap((c) => ['admin', 'employee'].map((kind) => ({ clientId: c.id, clientName: c.name, plan: c.plan, status: c.status, kind,
+      url: kind === 'admin' ? c.sites?.adminUrl : c.sites?.employeeUrl, version: c.versions?.[kind] || null })));
+}
+async function setSiteVersion(p, clientId, kind, version) {
+  const doc = await loadClient(clientId);
+  const from = doc.client.versions?.[kind] || null;
+  doc.client.versions = { ...(doc.client.versions || {}), [kind]: version };
+  await saveClient(doc);
+  Object.assign(p.clients.find((x) => x.id === clientId), indexEntry(doc.client));
+  siteCache.at = 0;
+  return { from, url: kind === 'admin' ? doc.client.sites.adminUrl : doc.client.sites.employeeUrl };
+}
+// After switching a site: does it answer, with the new version? 'ok' | 'unreachable' (could not check) | 'failed: …'
+async function checkSite(url, version) {
+  if (!url) return 'unreachable';
+  try {
+    const r = await fetch(`${url.replace(/\/$/, '')}/config.js?check=${Date.now()}`, { signal: AbortSignal.timeout(8000) });
+    if (r.status >= 500) return `failed: HTTP ${r.status}`;
+    const text = await r.text();
+    return text.includes(`"version":"${version}"`) ? 'ok' : 'failed: the site is not serving the new version';
+  } catch { return 'unreachable'; }
+}
+
+async function releaseRoutes(p, { method, body, session, id: action }) {
+  const releases = await syncReleases(p);
+  const who = actor(session);
+  const state = () => ({ backendVersion: VERSION, releases, latest: releases[0]?.id || null, sites: allSites(p), rollout: p.rollout || null, log: (p.releaseLog || []).slice(0, 30) });
+  if (method === 'GET') return state();
+  if (method !== 'POST') fail(405, 'Method not allowed');
+  const ro = p.rollout;
+
+  if (action === 'rollout') {
+    // Plan a rollout of one release to every site that is not on it yet, one site at a time.
+    const target = body.version || releases[0]?.id;
+    if (!releases.some((r) => r.id === target)) fail(400, `Release ${target} is not on the server`);
+    if (ro && ['running', 'paused'].includes(ro.status)) fail(409, `A rollout of ${ro.target} is already in progress. Cancel it first.`);
+    const queue = allSites(p).filter((s) => s.version !== target && s.status !== 'archived').map(({ clientId, kind }) => ({ clientId, kind }));
+    p.rollout = { target, status: queue.length ? 'running' : 'done', startedAt: now(), startedBy: who, queue, done: [] };
+    relLog(p, who, `Rollout of ${target} started`, `${queue.length} site(s), one at a time`);
+  } else if (action === 'next') {
+    // Move the next site in the queue to the target release, check it, and roll it back if the check fails.
+    if (!ro || ro.status !== 'running') fail(409, 'No rollout is running');
+    const site = ro.queue.shift();
+    if (!site) { ro.status = 'done'; relLog(p, who, `Rollout of ${ro.target} finished`); }
+    else {
+      const app = KINDS[site.kind];
+      if (!(await releaseAppDir(ro.target, app))) fail(500, `Release ${ro.target} is missing on the server`);
+      const { from, url } = await setSiteVersion(p, site.clientId, site.kind, ro.target);
+      const check = await checkSite(url, ro.target);
+      const step = { ...site, from, to: ro.target, at: now(), check };
+      if (check.startsWith('failed')) {
+        if (from) await setSiteVersion(p, site.clientId, site.kind, from);
+        step.rolledBack = true; ro.status = 'paused'; ro.queue.unshift(site);
+        relLog(p, who, `${site.clientId} ${KIND_NAME[site.kind]} site: update to ${ro.target} failed, rolled back to ${from}`, check);
+      } else {
+        relLog(p, who, `${site.clientId} ${KIND_NAME[site.kind]} site → ${ro.target}`, check === 'ok' ? 'checked OK' : 'switched (site could not be reached from the backend to double-check)');
+      }
+      ro.done.push(step);
+      if (!ro.queue.length && ro.status === 'running') { ro.status = 'done'; relLog(p, who, `Rollout of ${ro.target} finished`); }
+    }
+  } else if (action === 'pause' || action === 'resume' || action === 'cancel') {
+    if (!ro || !['running', 'paused'].includes(ro.status)) fail(409, 'No rollout in progress');
+    ro.status = { pause: 'paused', resume: 'running', cancel: 'cancelled' }[action];
+    relLog(p, who, `Rollout of ${ro.target} ${ro.status}`, action === 'cancel' ? 'Sites already updated stay on the new release; roll them back individually if needed.' : '');
+  } else if (action === 'site') {
+    // Put one site on a given release (also used to roll a site back).
+    const { clientId, kind, version } = body;
+    if (!KINDS[kind]) fail(400, 'kind must be admin or employee');
+    if (!(await releaseAppDir(version, KINDS[kind]))) fail(400, `Release ${version} is not on the server`);
+    const { from } = await setSiteVersion(p, clientId, kind, version);
+    if (ro?.queue) ro.queue = ro.queue.filter((s) => siteKey(s) !== siteKey({ clientId, kind }));
+    relLog(p, who, `${clientId} ${KIND_NAME[kind]} site: ${from || 'none'} → ${version}`, 'set by hand');
+  } else fail(404, 'Unknown releases action');
+  await setDoc('platform', p);
+  return state();
 }
 
 const ROLES = ['employee', 'manager', 'client_admin'];
