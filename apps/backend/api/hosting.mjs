@@ -1,32 +1,27 @@
-// Client hosting on our own VPS (Ubuntu, 162.35.50.245, sites under us4atx.com).
+// Client hosting on our own server (us4-fun-tools, sites under us4atx.com).
 //
-// Every client gets two sites on the VPS:
+// Every client gets two sites:
 //   https://us4-site-fun-<clientId>m.us4atx.com   Management site
 //   https://us4-site-fun-<clientId>e.us4atx.com   Employee site
 //
-// The FunIntended server (vps/server.mjs) serves any site the client list knows about straight
-// away. What it cannot do itself is the web-server side (HTTPS certificate + reverse proxy in
-// OpenPanel's Caddy), because that needs root. So the backend drops a small request file into
-// FI_PROVISION_DIR/requests/ and the root-owned provisioning agent on the VPS
-// (vps/provisioner/fi-provision.mjs, run by systemd) picks it up, checks DNS, adds the Caddy
-// site block, reloads Caddy and writes the result to FI_PROVISION_DIR/status/.
+// Nothing is set up per client: a wildcard DNS record and certificate at Cloudflare and one wildcard Caddy block send
+// every such address to vps/server.mjs, which serves it as soon as the client is on the list (vps/README.md has the
+// one-time steps). The backend only checks that a new client's two sites really open.
 //
-// Settings (all optional, defaults match the live VPS):
+// Settings (all optional, defaults match the live server):
+//   FI_WILDCARD_HOSTING 1 once the wildcard above is in place; until then new clients show "needs doing by hand"
 //   FI_HOSTING_DOMAIN   us4atx.com
 //   FI_SITE_PREFIX      us4-site-fun-
 //   FI_BACKEND_HOST     us4-app-funbackend.us4atx.com
-//   FI_VPS_IP           162.35.50.245
-//   FI_PROVISION_DIR    /var/lib/funintended/provision  (auto-provisioning is on when this folder exists)
-import fs from 'node:fs/promises';
-import path from 'node:path';
+//   FI_VPS_IP           135.126.225.140  (only shown on the Hosting page)
 
 const env = (k, d) => process.env[k] || d;
 export const hostingSettings = () => ({
   domain: env('FI_HOSTING_DOMAIN', 'us4atx.com').toLowerCase(),
   prefix: env('FI_SITE_PREFIX', 'us4-site-fun-').toLowerCase(),
   backendHost: env('FI_BACKEND_HOST', 'us4-app-funbackend.us4atx.com').toLowerCase(),
-  vpsIp: env('FI_VPS_IP', '162.35.50.245'),
-  dir: env('FI_PROVISION_DIR', '/var/lib/funintended/provision'),
+  vpsIp: env('FI_VPS_IP', '135.126.225.140'),
+  wildcard: env('FI_WILDCARD_HOSTING', '') === '1',
 });
 
 export const apiBase = () => `https://${hostingSettings().backendHost}/api`;
@@ -42,7 +37,7 @@ export function defaultSites(clientId) {
 
 const hostOf = (u) => { try { return new URL(u).hostname.toLowerCase(); } catch { return ''; } };
 
-// A hostname the provisioning agent is allowed to manage: one label under our domain, starting with the prefix.
+// A hostname the wildcard covers: one label under our domain, starting with the prefix.
 export function isManagedHost(host) {
   const { prefix, domain } = hostingSettings();
   if (!host || host.length > 253 || !host.endsWith(`.${domain}`)) return false;
@@ -75,51 +70,31 @@ export function migrateLegacySites(client) {
   return changed;
 }
 
-async function agentInstalled() {
-  try { return (await fs.stat(path.join(hostingSettings().dir, 'requests'))).isDirectory(); } catch { return false; }
-}
-
 export async function hostingInfo() {
   const s = hostingSettings();
-  return { provider: 'vps', server: s.vpsIp, domain: s.domain, backendHost: s.backendHost, siteHostPattern: `${s.prefix}<client-id>m / e.${s.domain}`, autoProvisioning: await agentInstalled() };
+  return { provider: 'vps', server: s.vpsIp, domain: s.domain, backendHost: s.backendHost, siteHostPattern: `${s.prefix}<client-id>m / e.${s.domain}`, autoProvisioning: s.wildcard };
 }
 
-async function writeAtomic(file, data) {
-  const tmp = `${file}.${process.pid}.tmp`;
-  await fs.writeFile(tmp, JSON.stringify(data, null, 2));
-  await fs.rename(tmp, file);
+// Does this address open over HTTPS, and as this client's site?
+async function opens(url, clientId, app) {
+  try {
+    const r = await fetch(`${url}/config.js`, { signal: AbortSignal.timeout(6000), redirect: 'manual' });
+    if (!r.ok) return false;
+    const c = JSON.parse((await r.text()).match(/FI_CONFIG = (\{.*\})/)[1]);
+    return c.clientId === clientId && c.site === app;
+  } catch { return false; }
 }
-const safeId = (id) => (/^[a-z0-9-]{1,40}$/.test(id) ? id : null);
 
-// Queue hosting for a client's two sites. Returns { sites, hosting }.
+// The state of a client's two sites: live, error (with which one does not open), or manual (not open, and no wildcard yet).
+export async function hostingStatus(client) {
+  const { adminUrl, employeeUrl } = sitesToHost(client);
+  const [m, e] = await Promise.all([opens(adminUrl, client.id, 'client-admin'), opens(employeeUrl, client.id, 'client-employee')]);
+  if (m && e) return { state: 'live', message: 'Both sites open.' };
+  if (!hostingSettings().wildcard) return { state: 'manual', message: 'Automatic web addresses are not turned on for this server yet, so the two sites must be added by hand (see Hosting).' };
+  return { state: 'error', message: `The ${[!m && 'Management', !e && 'Employee'].filter(Boolean).join(' and ')} site did not open just now. Try "Set up hosting" again in a minute.` };
+}
+
+// Give a client its two addresses. Returns { sites, hosting }.
 export async function provisionHosting(client) {
-  const sites = sitesToHost(client);
-  const id = safeId(client.id);
-  if (!id) return { sites, hosting: { state: 'error', message: 'Client id can only use a-z, 0-9 and -' } };
-  if (!(await agentInstalled())) {
-    return { sites, hosting: { state: 'manual', message: 'The VPS provisioning agent is not installed on this server, so the two sites must be added by hand (see Hosting).' } };
-  }
-  const request = {
-    action: 'add', clientId: id, requestedAt: new Date().toISOString(),
-    sites: [{ host: hostOf(sites.adminUrl), app: 'client-admin' }, { host: hostOf(sites.employeeUrl), app: 'client-employee' }],
-  };
-  await writeAtomic(path.join(hostingSettings().dir, 'requests', `${id}.json`), request);
-  return { sites, hosting: { state: 'queued', message: 'Hosting requested. The VPS sets up the two sites and their HTTPS certificates, usually within a minute or two.', requestedAt: request.requestedAt } };
-}
-
-export async function removeHosting(clientId) {
-  const id = safeId(clientId);
-  if (!id || !(await agentInstalled())) return null;
-  await writeAtomic(path.join(hostingSettings().dir, 'requests', `${id}.json`), { action: 'remove', clientId: id, requestedAt: new Date().toISOString() });
-  return { state: 'removing' };
-}
-
-// The agent's latest report for a client, or a best guess when there is none yet.
-export async function hostingStatus(clientId) {
-  const id = safeId(clientId);
-  if (!id) return null;
-  const { dir } = hostingSettings();
-  try { return JSON.parse(await fs.readFile(path.join(dir, 'status', `${id}.json`), 'utf8')); } catch {}
-  try { await fs.access(path.join(dir, 'requests', `${id}.json`)); return { state: 'queued' }; } catch {}
-  return null;
+  return { sites: sitesToHost(client), hosting: { ...(await hostingStatus(client)), requestedAt: new Date().toISOString() } };
 }

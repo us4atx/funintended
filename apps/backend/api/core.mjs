@@ -14,7 +14,7 @@ import { gamesRoutes } from './games.mjs';
 import { subsRoutes, stripeWebhook, sweep, clientStatusChanged, canDeleteClient, clientDeleted } from './subscriptions.mjs';
 import { listReleases, releaseAppDir } from './releases.mjs';
 import { VERSION } from './version.mjs';
-import { provisionHosting, removeHosting, hostingStatus, hostingInfo, defaultSites, migrateLegacySites, apiBase } from './hosting.mjs';
+import { provisionHosting, hostingStatus, hostingInfo, defaultSites, migrateLegacySites, apiBase } from './hosting.mjs';
 
 const SECRET = () => process.env.FI_SECRET || 'dev-secret-change-me';
 const CLIENT_COLLECTIONS = ['users', 'posts', 'orders', 'assignments', 'mentorships', 'sessions', 'results', 'events', 'games', 'courses', 'rewards'];
@@ -406,6 +406,7 @@ async function createClient(p, body, who) {
   statusCache.at = 0;
   // New clients get their two sites on the VPS automatically (unless turned off in the form).
   let hosting = null;
+  siteCache.at = 0; // so the check below finds the new addresses
   if (body.autoHosting !== false) {
     const r = await provisionHosting(doc.client).catch((e) => ({ hosting: { state: 'error', message: e.message } }));
     hosting = r.hosting;
@@ -470,7 +471,7 @@ async function clientRoutes({ parts, method, body, session }) {
   const doc = await loadClient(id);
 
   if (!sub) {
-    if (method === 'GET') return { ...doc.client, counts: Object.fromEntries(CLIENT_COLLECTIONS.map((k) => [k, (doc[k] || []).length])), siteInfo: siteInfo(doc.client), hostingStatus: await hostingStatus(id).catch(() => null) };
+    if (method === 'GET') return { ...doc.client, counts: Object.fromEntries(CLIENT_COLLECTIONS.map((k) => [k, (doc[k] || []).length])), siteInfo: siteInfo(doc.client), hostingStatus: await hostingStatus(doc.client).catch(() => null) };
     if (method === 'PUT') {
       const wasStatus = doc.client.status;
       const allowed = ['name', 'plan', 'status', 'features', 'branding', 'sites', 'pageOverrides', 'hidden', 'recognition'];
@@ -493,14 +494,12 @@ async function clientRoutes({ parts, method, body, session }) {
       audit(p, actor(session), 'delete client', id);
       await setDoc('platform', p);
       siteCache.at = 0; statusCache.at = 0;
-      // Take the client's sites off the VPS too.
-      await removeHosting(id).catch((e) => console.error('remove hosting', id, e));
       await clientDeleted(id, doc.client.name, actor(session));
       return { ok: true };
     }
   }
   if (sub === 'hosting' && method === 'POST') {
-    // (Re)run hosting setup on the VPS for this client's two sites.
+    // Give the client its standard addresses if it has none, and check that both open.
     const r = await provisionHosting(doc.client);
     doc.client.sites = { ...doc.client.sites, ...r.sites };
     doc.client.hosting = { provider: 'vps', requestedAt: r.hosting?.requestedAt || now() };
@@ -511,7 +510,7 @@ async function clientRoutes({ parts, method, body, session }) {
     siteCache.at = 0;
     return r;
   }
-  if (sub === 'hosting' && method === 'GET') return (await hostingStatus(id)) || { state: 'none' };
+  if (sub === 'hosting' && method === 'GET') return hostingStatus(doc.client);
   if (sub === 'users') return userRoutes(doc, method, subId, body, true, null);
   fail(404, 'Unknown client endpoint');
 }

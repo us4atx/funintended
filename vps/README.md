@@ -1,12 +1,26 @@
 # VPS deploy files
 
-Used on the Ubuntu VPS that serves the five FunIntended sites under us4atx.com.
+Used on us4-fun-tools (135.126.225.140), which serves the FunIntended sites under us4atx.com.
 
 - `server.mjs` – Node server for the API and static sites.
 - `make-sites.sh` – builds `sites/<host>/` from an `app/` folder (apps/*/public + shared) with each site's `config.js`
   for the original five sites. Sites of clients created later are served straight from `app/` (no rebuild needed).
-- `provisioner/` – the hosting agent that gives every new client its two HTTPS sites (Caddy block + certificate).
-  Install once as root with `sh provisioner/install.sh`; logs in `journalctl -u funintended-provision`.
+
+## Automatic addresses for new clients (one time)
+
+1. Cloudflare, us4atx.com: DNS record `*` A `135.126.225.140`, proxied. Names with their own record are not affected;
+   any other us4atx.com name then reaches this server and gets "Unknown site".
+2. Cloudflare: an origin certificate for `*.us4atx.com`, saved on the server for Caddy.
+3. Caddy: one block, after which `caddy validate` and reload. The sites with their own block keep it.
+
+       *.us4atx.com {
+         tls <certificate> <key>
+         reverse_proxy 127.0.0.1:8800
+       }
+
+4. `FI_WILDCARD_HOSTING=1` in `/etc/funintended.env`, then restart `funintended`.
+
+Check: Fun Intended Admin > Hosting shows automatic hosting on, and a new client's two sites say Live.
 
 Secrets (admin password, FI_SECRET, Supabase keys) live only on the server, never in this repo.
 

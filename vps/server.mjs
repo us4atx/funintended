@@ -3,8 +3,8 @@
 // from sites/<host>/ with SPA fallback to index.html. Data: self-hosted Supabase (settings in /etc/funintended.env).
 // Every client site (including ones added later from the backend) is served from the release it is pinned
 // to (FI_RELEASES_DIR/<release>/<site>/, see api/releases.mjs) with a generated config.js, as soon as the
-// client exists; sites/<host>/ is only a fallback. The HTTPS side
-// (Caddy block + certificate) is added by the provisioning agent, see provisioner/fi-provision.mjs.
+// client exists; sites/<host>/ is only a fallback. New clients'
+// addresses get here through a wildcard at Cloudflare and one in Caddy, see README.md.
 import http from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';

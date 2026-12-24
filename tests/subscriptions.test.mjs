@@ -9,7 +9,6 @@ import os from 'node:os';
 import path from 'node:path';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fi-test-'));
-fs.mkdirSync(path.join(dir, 'provision/requests'), { recursive: true });
 const calls = [], mails = [];
 const stripeServer = http.createServer(async (req, res) => {
   let b = ''; for await (const c of req) b += c;
@@ -18,11 +17,17 @@ const stripeServer = http.createServer(async (req, res) => {
   res.end(JSON.stringify(req.url === '/checkout/sessions' ? { url: 'https://checkout.stripe.test/s1' } : { livemode: false }));
 }).listen(0);
 await new Promise((ok) => stripeServer.once('listening', ok));
-Object.assign(process.env, { FI_DEV_STORE: path.join(dir, 'data.json'), FI_PROVISION_DIR: path.join(dir, 'provision'), FI_RELEASES_DIR: path.join(dir, 'releases'),
+Object.assign(process.env, { FI_DEV_STORE: path.join(dir, 'data.json'), FI_WILDCARD_HOSTING: '1', FI_RELEASES_DIR: path.join(dir, 'releases'),
   FI_STRIPE_API: `http://127.0.0.1:${stripeServer.address().port}`, FI_SECRET: 'test', FI_RESEND_API_KEY: 'x', FI_MAIL_FROM: 'Fun Intended <no-reply@example.com>' });
 const realFetch = globalThis.fetch;
-globalThis.fetch = (url, o) => (String(url).startsWith('https://api.resend.com') ? (mails.push(JSON.parse(o.body)), Promise.resolve(new Response('{}'))) : realFetch(url, o));
-const { handle, sweepSubscriptions } = await import('../apps/backend/api/core.mjs');
+// client addresses answer the way vps/server.mjs does, unless they are in `down`
+const down = new Set();
+async function clientSite(url) {
+  const host = new URL(url).hostname, at = !down.has(host) && await resolveSiteHost(host);
+  return at ? new Response(`window.FI_CONFIG = ${JSON.stringify({ clientId: at.clientId, site: at.app })};\n`) : new Response('', { status: 404 });
+}
+globalThis.fetch = (url, o) => (String(url).startsWith('https://us4-site-fun-') ? clientSite(url) : String(url).startsWith('https://api.resend.com') ? (mails.push(JSON.parse(o.body)), Promise.resolve(new Response('{}'))) : realFetch(url, o));
+const { handle, resolveSiteHost, sweepSubscriptions } = await import('../apps/backend/api/core.mjs');
 test.after(() => { stripeServer.close(); fs.rmSync(dir, { recursive: true, force: true }); });
 
 let token = '';
@@ -50,7 +55,7 @@ test('only platform admins can see subscriptions', async () => {
 test('a new trial gets sites, a welcome email with a working link, and no password on screen', async () => {
   const r = await ok('/platform/subs/clients', 'POST', { name: 'Smith Plumbing', planId: 'standard', contactName: 'Jo Smith', contactEmail: 'jo@smith.test', trialDays: 14 });
   assert.equal(r.status, 'trial'); assert.equal(r.email.sent, true); assert.equal(r.credentials.password, undefined);
-  assert.ok(fs.existsSync(path.join(dir, 'provision/requests/smith-plumbing.json')));
+  assert.equal(r.hosting.state, 'live');
   assert.equal(await siteUp('smith-plumbing'), true);
   const link = mails.at(-1).text.match(/welcome\/([\w-]+)/)[1];
   const info = await ok(`/auth/invite?clientId=smith-plumbing&token=${link}`);
@@ -124,4 +129,17 @@ test('pausing from the client page and from subscriptions agree, and unbilled cl
 test('deleting a cancelled client removes its subscription record', async () => {
   await ok('/clients/smith-plumbing', 'DELETE');
   assert.equal(await client('smith-plumbing'), undefined);
+});
+
+test('a client whose sites do not open gets no welcome email, and the page says which site', async () => {
+  down.add('us4-site-fun-oak-streete.us4atx.com');
+  const before = mails.length;
+  const r = await ok('/platform/subs/clients', 'POST', { name: 'Oak Street', planId: 'standard', contactEmail: 'o@oak.test' });
+  assert.equal(r.hosting.state, 'error'); assert.match(r.hosting.message, /The Employee site/);
+  assert.equal(r.email.sent, false); assert.ok(r.credentials.password); assert.equal(mails.length, before);
+  process.env.FI_WILDCARD_HOSTING = '';
+  assert.equal((await ok('/clients/oak-street/hosting')).state, 'manual');
+  assert.equal((await ok('/clients/demo/hosting')).state, 'live');
+  down.clear();
+  assert.equal((await ok('/clients/oak-street/hosting')).state, 'live');
 });
