@@ -10,7 +10,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 const root = path.dirname(fileURLToPath(import.meta.url));
-const { handle, resolveSiteHost } = await import('./api/core.mjs');
+const { handle, resolveSiteHost, sweepSubscriptions } = await import('./api/core.mjs');
 const { publishCurrentRelease, releaseAppDir } = await import('./api/releases.mjs');
 // Keep a copy of this deploy's client sites as a versioned release (see api/releases.mjs).
 const REVISION = (await fs.readFile(path.join(root, 'REVISION'), 'utf8').catch(() => '')).trim();
@@ -32,6 +32,11 @@ http.createServer(async (req, res) => {
       res.writeHead(r.status, Object.fromEntries(r.headers)); res.end(Buffer.from(await r.arrayBuffer()));
       return;
     }
+    // The admin screens now live in Fun Intended Admin. With FI_ADMIN_REDIRECT=1 this address sends people there;
+    // the API above keeps working, and /?classic=1 still opens the old panel (own sign-in) if it is ever needed.
+    if (host === BACKEND && process.env.FI_ADMIN_REDIRECT === '1' && url.pathname === '/' && !url.searchParams.has('classic')) {
+      res.writeHead(302, { location: `${(process.env.FI_ADMIN_URL || 'https://us4-app-fun.us4atx.com').replace(/\/+$/, '')}/#/fi_subs_home`, 'cache-control': 'no-store' }); res.end(); return;
+    }
     // Client sites: served from the release the backend has them on (Releases page), else from this deploy's app/.
     let base, dyn = host === BACKEND ? null : await resolveSiteHost(host).catch(() => null), appRoot = null;
     if (dyn) { appRoot = (dyn.version && (await releaseAppDir(dyn.version, dyn.app))) || path.join(root, 'app'); base = path.join(appRoot, dyn.app); }
@@ -52,3 +57,7 @@ http.createServer(async (req, res) => {
     res.end(body);
   } catch (e) { console.error(e); if (!res.headersSent) res.writeHead(500); res.end('Server error'); }
 }).listen(PORT, process.env.HOST || '127.0.0.1', () => console.log(`FunIntended on ${process.env.HOST || '127.0.0.1'}:${PORT}`));
+
+// Every hour: end trials that ran out and send the trial reminder emails (api/subscriptions.mjs).
+const runSweep = () => sweepSubscriptions().then((r) => { if (r.ended || r.reminded) console.log('Trials:', r); }).catch((e) => console.error('Trial check failed:', e.message));
+setTimeout(runSweep, 30e3); setInterval(runSweep, 36e5);

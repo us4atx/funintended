@@ -11,6 +11,7 @@ import { ensurePoints, applyMonthly, awardPoints, payReward, allocate, spendInSt
 import { mailConfigured, sendMail, buttonEmail } from './mail.mjs';
 import { trainRoutes, trainPlatformRoutes, ensureTrainLibrary, courseSummary } from './train.mjs';
 import { gamesRoutes } from './games.mjs';
+import { subsRoutes, stripeWebhook, sweep, clientStatusChanged, canDeleteClient, clientDeleted } from './subscriptions.mjs';
 import { listReleases, releaseAppDir } from './releases.mjs';
 import { VERSION } from './version.mjs';
 import { provisionHosting, removeHosting, hostingStatus, hostingInfo, defaultSites, migrateLegacySites, apiBase } from './hosting.mjs';
@@ -169,8 +170,10 @@ export async function handle(req) {
     const url = new URL(req.url);
     const parts = url.pathname.replace(/^\/api\/?/, '').split('/').filter(Boolean);
     const session = verify((req.headers.get('authorization') || '').replace(/^Bearer /, ''));
-    const body = ['POST', 'PUT', 'PATCH'].includes(req.method) ? await req.json().catch(() => ({})) : {};
-    const ctx = { req, url, parts, session, body, method: req.method };
+    const raw = ['POST', 'PUT', 'PATCH'].includes(req.method) ? await req.text() : '';
+    let body = {};
+    try { body = JSON.parse(raw) || {}; } catch { /* no JSON body */ }
+    const ctx = { req, raw, url, parts, session, body, method: req.method };
     const result = await route(ctx);
     return result instanceof Response ? result : json(result ?? { ok: true }, 200, origin);
   } catch (e) {
@@ -185,6 +188,9 @@ async function route(ctx) {
 
   if (a === 'media' && b && c && method === 'GET') return mediaGet(b, c); // public: images in posts
   if (a === 'health') return { ok: true, time: now(), hosting: await hostingInfo(), us4SignIn: !!us4Base() };
+
+  // Stripe tells us about payments here (checked by its signature).
+  if (a === 'stripe' && b === 'webhook' && method === 'POST') return stripeWebhook(ctx.raw, ctx.req.headers.get('stripe-signature'), subsHelpers('Stripe'));
 
   // --- auth ---
   if (a === 'auth' && b === 'login' && method === 'POST') return login(body);
@@ -205,7 +211,7 @@ async function route(ctx) {
     const p = await loadPlatform();
     const doc = await loadClient(b);
     const cl = doc.client;
-    if (cl.status !== 'active') fail(403, 'This site is not active');
+    if (cl.status !== 'active') fail(403, PAUSED);
     return { id: cl.id, name: cl.name, branding: cl.branding, features: cl.features, modules: MODULES, pages: pagesFor(p, doc), recognition: cl.recognition, sites: cl.sites, mailEnabled: mailConfigured() };
   }
 
@@ -214,6 +220,7 @@ async function route(ctx) {
   if (a === 'clients') { need(isPlatform(session)); return clientRoutes(ctx); }
 
   // --- client-scoped data (/api/c/:clientId/...) ---
+  if (a === 'c' && b && !isPlatform(session)) need(await clientOn(b), PAUSED); // people already signed in stop too
   if (a === 'c' && b && c === 'fg') return gamesRoutes(ctx, b); // Fun & Games (games.mjs checks sign-in itself)
   if (a === 'c' && b) { need(isMember(session, b), 'Sign in to this client first'); return clientDataRoutes(ctx, b, c, d); }
 
@@ -230,6 +237,7 @@ async function login({ email, password, clientId }) {
   }
   await loadPlatform();
   const doc = await loadClient(clientId);
+  need(doc.client.status === 'active', PAUSED);
   const u = doc.users.find((x) => x.email === email && x.active !== false);
   if (u && !u.passwordHash) fail(401, 'Your account is waiting for you to choose a password. Use the link in your welcome email, or ask your admin to resend it.');
   if (!u || !checkPassword(password, u.passwordHash)) fail(401, 'Wrong email or password');
@@ -269,13 +277,13 @@ async function findInvite(clientId, token) {
 }
 async function inviteInfo(clientId, token) {
   const { doc, u } = await findInvite(clientId, token);
-  return { name: u.name, email: u.email, company: doc.client.branding?.companyName || doc.client.name, reset: !!u.passwordHash };
+  return { name: u.name, email: u.email, company: doc.client.branding?.companyName || doc.client.name, reset: !!u.passwordHash && !u.tempPassword };
 }
 async function acceptInvite({ clientId, token, password }) {
   if (String(password || '').length < 8) fail(400, 'Choose a password with at least 8 characters');
   const { doc, u } = await findInvite(clientId, token);
   u.passwordHash = hashPassword(password);
-  delete u.invite;
+  delete u.invite; delete u.tempPassword;
   u.activatedAt ||= now();
   await saveClient(doc);
   return { token: sign({ role: u.role, userId: u.id, clientId }), user: strip(u), role: u.role };
@@ -333,6 +341,7 @@ async function platformRoutes({ parts, method, body, session }) {
     }
     return { clients, catalogs: Object.fromEntries(CATALOGS.map((k) => [k, p.catalogs[k].length])), admins: p.admins.length, audit: p.audit.slice(0, 20), hosting: await hostingInfo() };
   }
+  if (section === 'subs') return subsRoutes({ method, body }, parts.slice(2), { ...subsHelpers(actor(session)), autoHosting: (await hostingInfo()).autoProvisioning }); // trials and subscriptions
   if (section === 'train') return trainPlatformRoutes({ method, body, p, getDoc, savePlatform: save }, parts.slice(2)); // The Fun Train library
   if (section === 'releases') return releaseRoutes(p, { method, body, session, id });
   if (section === 'features') {
@@ -372,6 +381,83 @@ async function platformRoutes({ parts, method, body, session }) {
   fail(404, 'Unknown platform endpoint');
 }
 
+// Provision a new client: client record + first admin + the two sites.
+async function createClient(p, body, who) {
+  const name = String(body.name || '').trim() || fail(400, 'Client name is required');
+  const cid = slugify(body.id || name);
+  if (!cid) fail(400, 'Client id is required');
+  if (p.clients.some((x) => x.id === cid)) fail(409, `A client with id "${cid}" already exists`);
+  const std = defaultSites(cid);
+  // e.g. id "demo1" would get the address the original demo client already uses
+  const taken = p.clients.find((x) => [x.sites?.adminUrl, x.sites?.employeeUrl].some((u) => u && [std.adminUrl, std.employeeUrl].includes(u)));
+  if (taken) fail(409, `The address for "${cid}" is already used by ${taken.name}. Pick another id.`);
+  const doc = newClientDoc({ id: cid, name, plan: body.plan || 'standard', features: body.features, branding: body.branding,
+    sites: { adminUrl: body.adminUrl || std.adminUrl, employeeUrl: body.employeeUrl || std.employeeUrl } });
+  const password = body.adminPassword || tempPassword();
+  const adminEmail = String(body.adminEmail || `admin@${cid}.client`).toLowerCase();
+  doc.users.push({ id: uid('u-'), name: body.adminName || 'Client Admin', email: adminEmail, role: 'client_admin', title: 'Administrator', department: '', points: 0, passwordHash: hashPassword(password), tempPassword: true, active: true, createdAt: now() });
+  if (body.seedDemo) demoData(doc, hashPassword(password));
+  const latest = (await listReleases())[0];
+  if (latest) doc.client.versions = { admin: latest.id, employee: latest.id }; // new clients start on the latest release
+  await saveClient(doc);
+  p.clients.push(indexEntry(doc.client));
+  audit(p, who, 'provision client', cid);
+  await setDoc('platform', p);
+  statusCache.at = 0;
+  // New clients get their two sites on the VPS automatically (unless turned off in the form).
+  let hosting = null;
+  if (body.autoHosting !== false) {
+    const r = await provisionHosting(doc.client).catch((e) => ({ hosting: { state: 'error', message: e.message } }));
+    hosting = r.hosting;
+    if (r.sites) {
+      doc.client.sites = { ...doc.client.sites, ...r.sites };
+      doc.client.hosting = { provider: 'vps', requestedAt: hosting?.requestedAt || now() };
+      await saveClient(doc);
+      Object.assign(p.clients.find((x) => x.id === cid), indexEntry(doc.client));
+      await setDoc('platform', p);
+      siteCache.at = 0;
+    }
+  }
+  return { client: doc.client, credentials: { email: adminEmail, password }, sites: siteInfo(doc.client), hosting };
+}
+
+// What subscriptions.mjs needs from here.
+function subsHelpers(who) {
+  const edit = async (id, change, what) => {
+    const p = await loadPlatform(), doc = await loadClient(id);
+    change(doc.client);
+    await saveClient(doc);
+    Object.assign(p.clients.find((x) => x.id === id), indexEntry(doc.client));
+    audit(p, who, what, id);
+    await setDoc('platform', p);
+    siteCache.at = 0; statusCache.at = 0;
+  };
+  return {
+    who,
+    createClient: async (body) => createClient(await loadPlatform(), body, who),
+    setClientStatus: (id, status) => edit(id, (c) => { c.status = status; }, status === 'active' ? 'turn client on' : 'pause client'),
+    setClientPlan: (id, plan) => (plan ? edit(id, (c) => { c.plan = plan; }, 'change plan') : null),
+    loadClients: async () => (await Promise.all((await loadPlatform()).clients.map((c) => getDoc(`client/${c.id}`)))).filter(Boolean),
+    // A fresh "choose your password" link for the client's admin. Their current password keeps working until they use it.
+    inviteAdmin: async (id) => {
+      const doc = await loadClient(id);
+      const u = doc.users.find((x) => x.role === 'client_admin' && x.active !== false) || fail(400, 'This client has no admin');
+      const token = newInvite(u);
+      await saveClient(doc);
+      return { name: u.name, email: u.email, url: inviteUrl(doc, token) };
+    },
+  };
+}
+// Hourly on the VPS (vps/server.mjs): end trials that ran out and send reminder emails.
+export const sweepSubscriptions = () => sweep(subsHelpers('system'));
+
+const PAUSED = 'This site is paused right now. Please contact Fun Intended to turn it back on.';
+let statusCache = { at: 0, on: new Set() };
+async function clientOn(id) {
+  if (Date.now() - statusCache.at > 10000) statusCache = { at: Date.now(), on: new Set((await loadPlatform()).clients.filter((c) => c.status === 'active').map((c) => c.id)) };
+  return statusCache.on.has(id);
+}
+
 // ---------- /api/clients/... (platform admins provisioning clients) ----------
 async function clientRoutes({ parts, method, body, session }) {
   const [, id, sub, subId] = parts;
@@ -379,47 +465,14 @@ async function clientRoutes({ parts, method, body, session }) {
 
   if (!id && method === 'GET') return p.clients;
 
-  if (!id && method === 'POST') {
-    // Provision a new client: client record + first admin + the two sites.
-    const name = String(body.name || '').trim() || fail(400, 'Client name is required');
-    const cid = slugify(body.id || name);
-    if (!cid) fail(400, 'Client id is required');
-    if (p.clients.some((x) => x.id === cid)) fail(409, `A client with id "${cid}" already exists`);
-    const std = defaultSites(cid);
-    const doc = newClientDoc({ id: cid, name, plan: body.plan || 'standard', features: body.features, branding: body.branding,
-      sites: { adminUrl: body.adminUrl || std.adminUrl, employeeUrl: body.employeeUrl || std.employeeUrl } });
-    const password = body.adminPassword || tempPassword();
-    const adminEmail = String(body.adminEmail || `admin@${cid}.client`).toLowerCase();
-    doc.users.push({ id: uid('u-'), name: body.adminName || 'Client Admin', email: adminEmail, role: 'client_admin', title: 'Administrator', department: '', points: 0, passwordHash: hashPassword(password), active: true, createdAt: now() });
-    if (body.seedDemo) demoData(doc, hashPassword(password));
-    const latest = (await listReleases())[0];
-    if (latest) doc.client.versions = { admin: latest.id, employee: latest.id }; // new clients start on the latest release
-    await saveClient(doc);
-    p.clients.push(indexEntry(doc.client));
-    audit(p, actor(session), 'provision client', cid);
-    await setDoc('platform', p);
-    // New clients get their two sites on the VPS automatically (unless turned off in the form).
-    let hosting = null;
-    if (body.autoHosting !== false) {
-      const r = await provisionHosting(doc.client).catch((e) => ({ hosting: { state: 'error', message: e.message } }));
-      hosting = r.hosting;
-      if (r.sites) {
-        doc.client.sites = { ...doc.client.sites, ...r.sites };
-        doc.client.hosting = { provider: 'vps', requestedAt: hosting?.requestedAt || now() };
-        await saveClient(doc);
-        Object.assign(p.clients.find((x) => x.id === cid), indexEntry(doc.client));
-        await setDoc('platform', p);
-        siteCache.at = 0;
-      }
-    }
-    return { client: doc.client, credentials: { email: adminEmail, password }, sites: siteInfo(doc.client), hosting };
-  }
+  if (!id && method === 'POST') return createClient(p, body, actor(session));
 
   const doc = await loadClient(id);
 
   if (!sub) {
     if (method === 'GET') return { ...doc.client, counts: Object.fromEntries(CLIENT_COLLECTIONS.map((k) => [k, (doc[k] || []).length])), siteInfo: siteInfo(doc.client), hostingStatus: await hostingStatus(id).catch(() => null) };
     if (method === 'PUT') {
+      const wasStatus = doc.client.status;
       const allowed = ['name', 'plan', 'status', 'features', 'branding', 'sites', 'pageOverrides', 'hidden', 'recognition'];
       for (const k of [...allowed, 'adminLimit', 'marketplaceUrl', 'rewards']) if (k in body) doc.client[k] = body[k] && typeof body[k] === 'object' && !Array.isArray(body[k]) ? { ...doc.client[k], ...body[k] } : body[k];
       if (body.adminLimit != null) doc.client.adminLimit = Math.max(1, Math.round(Number(body.adminLimit) || 1));
@@ -429,17 +482,20 @@ async function clientRoutes({ parts, method, body, session }) {
       Object.assign(p.clients.find((x) => x.id === id), indexEntry(doc.client));
       audit(p, actor(session), 'update client', id);
       await setDoc('platform', p);
-      siteCache.at = 0;
+      siteCache.at = 0; statusCache.at = 0;
+      if (doc.client.status !== wasStatus) await clientStatusChanged(id, doc.client.status, actor(session));
       return doc.client;
     }
     if (method === 'DELETE') {
+      await canDeleteClient(id);
       await deleteDoc(`client/${id}`);
       p.clients = p.clients.filter((x) => x.id !== id);
       audit(p, actor(session), 'delete client', id);
       await setDoc('platform', p);
-      siteCache.at = 0;
+      siteCache.at = 0; statusCache.at = 0;
       // Take the client's sites off the VPS too.
       await removeHosting(id).catch((e) => console.error('remove hosting', id, e));
+      await clientDeleted(id, doc.client.name, actor(session));
       return { ok: true };
     }
   }

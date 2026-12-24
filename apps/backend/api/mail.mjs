@@ -4,13 +4,13 @@
 // fall back to showing the link to the admin.
 export const mailConfigured = () => !!(process.env.FI_RESEND_API_KEY && process.env.FI_MAIL_FROM);
 
-export async function sendMail({ to, subject, html, text }) {
+export async function sendMail({ to, subject, html, text, replyTo }) {
   if (!mailConfigured()) { console.log(`[mail] not configured, skipped "${subject}" to ${to}`); return { sent: false, reason: 'Email sending is not set up yet' }; }
   try {
     const r = await fetch('https://api.resend.com/emails', {
       method: 'POST',
       headers: { authorization: `Bearer ${process.env.FI_RESEND_API_KEY}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ from: process.env.FI_MAIL_FROM, to: [to], subject, html, text }),
+      body: JSON.stringify({ from: process.env.FI_MAIL_FROM, to: [to], subject, html, text, ...(replyTo ? { reply_to: replyTo } : {}) }),
       signal: AbortSignal.timeout(10000),
     });
     if (!r.ok) { const t = await r.text().catch(() => ''); console.error('[mail] send failed', r.status, t); return { sent: false, reason: `Email provider error ${r.status}` }; }
