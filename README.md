@@ -1,7 +1,7 @@
 # FunIntended
 
 Employee rewards, recognition, games, learning and mentorship platform.
-One repository, three site types, all hosted on our own VPS (Ubuntu, 162.35.50.245) under us4atx.com.
+One repository, three site types, all hosted on our own server (us4-fun-tools, 135.126.225.140) under us4atx.com.
 
 | Site | Folder | Address | Client ID |
 |---|---|---|---|
@@ -85,33 +85,20 @@ Local data is saved in `.dev-data.json`; delete it to start fresh.
 
 ## Hosting (our VPS)
 
-Everything runs on one Ubuntu VPS (162.35.50.245, tracked in US4 Site Admin → Infrastructure):
+Everything runs on us4-fun-tools (135.126.225.140, tracked in US4 Site Admin → Infrastructure). The old server,
+162.35.50.245, was retired on 2026-12-23. Do not point anything at it.
 
-* **OpenPanel's Caddy** owns ports 80/443, terminates HTTPS (Let's Encrypt) and proxies to FunIntended.
+* **Cloudflare** has the DNS for us4atx.com and sits in front; **Caddy** on the server proxies to Fun Intended.
 * **FunIntended** is one Node process (`vps/server.mjs`, systemd unit `funintended`, 127.0.0.1:8800) that serves the
-  API and every site, routing by hostname. Code lives in `/opt/funintended`, settings in `/etc/funintended.env`
-  (never overwritten by a deploy).
+  API and every site, routing by hostname. Code lives in `/opt/funintended`, settings in `/etc/funintended.env` and
+  `/etc/funintended-us4.env` (never overwritten by a deploy).
 * **Data** is in the self-hosted Supabase on the same server (table `fi_documents`, schema in `supabase/schema.sql`).
 
 ### New clients get hosting automatically
 
-1. Admin panel → Clients → New Client. The client gets `https://us4-site-fun-<id>m.us4atx.com` (Management) and
-   `https://us4-site-fun-<id>e.us4atx.com` (Employee). The FunIntended server serves them as soon as the client exists.
-2. The backend drops a request into `/var/lib/funintended/provision/requests/`. The **provisioning agent**
-   (`vps/provisioner/`, runs as root via systemd) checks DNS points at the VPS, writes a Caddy site block to
-   `/etc/openpanel/caddy/domains/zz-fi-client-<id>.conf`, validates and reloads Caddy (rolling back if Caddy refuses),
-   checks HTTPS, and writes the result to `/var/lib/funintended/provision/status/`. The client page shows that status.
-3. Deleting a client removes its Caddy block the same way.
-
-The agent only ever manages `us4-site-fun-*.us4atx.com` hostnames and its own `zz-fi-client-*.conf` files; it never
-touches `/etc/funintended.env`, OpenPanel's own files, or the original sites' config.
-
-**DNS:** add one wildcard record `*.us4atx.com  A  162.35.50.245` so every new client's address resolves without a
-manual step. (Records that already exist for other names keep working; a wildcard only answers for names that have no
-record of their own.) Without it the client shows "Waiting for DNS" until the two A records are added.
-
-**One-time install of the agent** (on the VPS, as root): `sh vps/provisioner/install.sh`. Optional backend settings
-(defaults match the live server): `FI_HOSTING_DOMAIN`, `FI_SITE_PREFIX`, `FI_BACKEND_HOST`, `FI_VPS_IP`, `FI_PROVISION_DIR`.
+A new client gets `https://us4-site-fun-<id>m.us4atx.com` (Management) and `https://us4-site-fun-<id>e.us4atx.com`
+(Employee). The server serves them as soon as the client exists; nothing is set up per client. The backend checks that
+both open, and sends the welcome email only then. This needs the one-time wildcard in `vps/README.md`.
 
 ### Optional: sign in from US4 Site Admin
 
@@ -142,7 +129,7 @@ apps/
     api/core.mjs          the whole API: auth, platform, clients, client data
     api/seed.mjs          default modules, features, page text, catalogs, demo data
     api/store.mjs         Supabase (VPS) / JSON file (local)
-    api/hosting.mjs       client site addresses + hosting requests to the VPS provisioning agent
+    api/hosting.mjs       client site addresses, and checking that they open
     api/releases.mjs      versioned client-site releases (stored per version on the VPS)
     api/version.mjs       the current version number
     public/app.js         Admin panel UI
@@ -153,7 +140,6 @@ scripts/build.mjs                builds one site into apps/<site>/dist and write
 scripts/dev.mjs                  local server for all three sites + API
 vps/server.mjs                   the production server on the VPS (API + all sites)
 vps/make-sites.sh                builds the original five sites' folders
-vps/provisioner/                 hosting agent for new clients (+ systemd units, install.sh)
 supabase/schema.sql              the database table
 supabase/seed.sql                optional starting data
 ```

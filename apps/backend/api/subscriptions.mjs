@@ -286,9 +286,9 @@ async function addClient(s, body, h) {
   if (body.live) { sub.status = 'active'; sub.convertedAt = now(); }
   else { sub.status = 'trial'; sub.trialStartedAt = now(); sub.trialEndsAt = new Date(Date.now() + days * DAY).toISOString(); }
   log(s, cl.id, body.live ? 'Added as a live subscription' : `Added on a ${days}-day trial`, h.who);
-  // Only email the addresses once the sites are being set up; otherwise the links in it would not open yet.
-  let emailed = { sent: false, reason: 'Not sent: their sites still need to be set up. Send the welcome email once they open.' };
-  if (['queued', 'live'].includes(r.hosting?.state)) emailed = await welcome(s, cl, sub, h);
+  // Only email the addresses once both sites open; otherwise the links in it would not work.
+  let emailed = { sent: false, reason: 'Not sent: their sites do not open yet. Send the welcome email once they do.' };
+  if (r.hosting?.state === 'live') emailed = await welcome(s, cl, sub, h);
   return { client: cl, status: sub.status, trialEndsAt: sub.trialEndsAt, hosting: r.hosting, email: emailed, credentials: emailed.sent ? { email } : r.credentials };
 }
 

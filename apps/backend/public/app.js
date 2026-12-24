@@ -65,7 +65,7 @@ async function overview() {
     ${stat('Clients', o.clients.length, `${o.clients.filter((c) => c.status === 'active').length} active`)}
     ${stat('Users', users, 'across all clients')}
     ${stat('Catalog items', o.catalogs.games + o.catalogs.courses + o.catalogs.rewards, `${o.catalogs.games} games · ${o.catalogs.courses} trainings · ${o.catalogs.rewards} rewards`)}
-    ${stat('Platform admins', o.admins, o.hosting?.autoProvisioning ? 'VPS auto-hosting on' : 'VPS auto-hosting not installed')}
+    ${stat('Platform admins', o.admins, o.hosting?.autoProvisioning ? 'auto-hosting on' : 'auto-hosting not turned on')}
   </div>
   <div class="fi-grid"><section class="card panel"><div class="card-head"><h2>Clients</h2><a class="linkbtn" href="#/clients">Manage</a></div><div class="card inner table-wrap">${clientTable(o.clients)}</div></section>
   <section class="card"><h3>Recent activity</h3><div class="list mt">${o.audit.map((x) => `<div class="item"><div class="grow"><b>${esc(x.action)}</b> <span class="muted">${esc(x.detail || '')}</span><div class="muted" style="font-size:12px">${timeAgo(x.at)}</div></div></div>`).join('') || empty('🗒️', 'No changes yet')}</div></section></div>`;
@@ -117,7 +117,7 @@ function provisionModal() {
 const slug = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
 const hostFor = (id, kind) => `${HOSTING.prefix}${id || '&lt;client-id&gt;'}${kind}.${HOSTING.domain}`;
 const sitePreview = (id) => `<div class="list"><div class="item"><span class="grow muted">Management site</span><code>https://${hostFor(esc(id), 'm')}</code></div><div class="item"><span class="grow muted">Employee site</span><code>https://${hostFor(esc(id), 'e')}</code></div></div>`;
-const HOSTING = { prefix: 'us4-site-fun-', domain: 'us4atx.com', server: '162.35.50.245' };
+const HOSTING = { prefix: 'us4-site-fun-', domain: 'us4atx.com', server: '135.126.225.140' };
 function showProvisionResult(r) {
   modal({
     title: `🎉 ${esc(r.client.name)} is ready`, hideSubmit: true, cancelLabel: 'Done', wide: true,
@@ -310,11 +310,11 @@ async function deployPage() {
     <div class="item"><span class="grow muted">Server</span><code>Ubuntu VPS · ${esc(h.server || HOSTING.server)}</code></div>
     <div class="item"><span class="grow muted">Backend + API</span><code>https://${esc(h.backendHost || 'us4-app-funbackend.us4atx.com')}/api</code></div>
     <div class="item"><span class="grow muted">Database</span><code>Self-hosted Supabase (fi_documents)</code></div>
-    <div class="item"><span class="grow muted">Web server / HTTPS</span><code>OpenPanel (Caddy, Let's Encrypt)</code></div>
+    <div class="item"><span class="grow muted">Web server / HTTPS</span><code>Caddy, behind Cloudflare</code></div>
     <div class="item"><span class="grow muted">Client site addresses</span><code>${esc(h.siteHostPattern || `${HOSTING.prefix}<client-id>m / e.${HOSTING.domain}`)}</code></div>
-    <div class="item"><span class="grow muted">Automatic hosting for new clients</span>${h.autoProvisioning ? '<span class="pill green">on</span>' : '<span class="pill yellow">agent not installed</span>'}</div>
+    <div class="item"><span class="grow muted">Automatic hosting for new clients</span>${h.autoProvisioning ? '<span class="pill green">on</span>' : '<span class="pill yellow">not turned on</span>'}</div>
   </div>
-  <p class="ink2 mt" style="font-size:13px">When a client is created, the backend asks the provisioning agent on the VPS to add its two sites. The agent checks the address points at the server, adds it to the web server, gets the HTTPS certificate and reports back here.
+  <p class="ink2 mt" style="font-size:13px">When a client is created, its two addresses work straight away, and the backend checks that both open.
   The server itself (and its DNS records) is tracked in US4 Site Admin → Infrastructure.</p></section>
   <section class="card"><h3>Client sites</h3><p class="ink2 mt">Every client has two sites built from the same code. They differ only by client ID.</p>
   <div class="list mt">${o.clients.map((c) => `<div class="item"><div class="grow"><b>${esc(c.name)}</b><div class="muted" style="font-size:13px">${siteLink(c.sites?.adminUrl, 'Management')} · ${siteLink(c.sites?.employeeUrl, 'Employee')}</div></div><code>${esc(c.id)}</code></div>`).join('') || empty('🏢', 'No clients yet')}</div></section></div>`;
