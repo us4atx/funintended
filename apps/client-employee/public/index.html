@@ -7,6 +7,18 @@
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>😊</text></svg>">
   <link rel="stylesheet" href="shared/fi.css">
   <script src="config.js"></script>
+  <!-- Pulse visit counting. Invite and reset links carry a one-time code in the address (#/welcome/CODE), so those pages
+       are never counted: __us4a makes Pulse's s.js stop, and opening such a link in an open tab reloads the page first. -->
+  <script>
+    (function () {
+      var secret = /^#\/(welcome|reset)\//;
+      if (secret.test(location.hash)) window.__us4a = 1;
+      window.addEventListener('hashchange', function (e) {
+        if (secret.test(location.hash)) { e.stopImmediatePropagation(); location.reload(); }
+      });
+    })();
+  </script>
+  <script defer src="https://pulse.us4atx.com/s.js"></script>
 </head>
 <body>
   <div id="root"></div>

@@ -3,6 +3,10 @@
 Bump `apps/backend/api/version.mjs` with every change to the client sites, and add a line here.
 Each version is rolled out to client sites one by one from the backend (Admin panel → Releases).
 
+## 1.2.2 — 2026-12-26
+- Visits to the backend and to every client site are counted in Pulse (pulse.us4atx.com, our own cookie-free analytics).
+  Invite and password-reset links are left out, because their address holds a one-time code.
+
 ## 1.2.1 — 2026-12-24
 - New clients' addresses work through one wildcard instead of a per-client set-up on the server. Backend only; the client
   sites are the same as in 1.2.0.
