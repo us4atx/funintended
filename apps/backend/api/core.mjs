@@ -571,6 +571,7 @@ async function setSiteVersion(p, clientId, kind, version) {
   doc.client.versions = { ...(doc.client.versions || {}), [kind]: version };
   await saveClient(doc);
   Object.assign(p.clients.find((x) => x.id === clientId), indexEntry(doc.client));
+  await setDoc('platform', p); // the site is served from the saved list, so save before anyone checks it
   siteCache.at = 0;
   return { from, url: kind === 'admin' ? doc.client.sites.adminUrl : doc.client.sites.employeeUrl };
 }
